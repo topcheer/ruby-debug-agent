@@ -44,7 +44,10 @@ module DebugAgent
       end
 
       begin
-        result = tool.func.call(**args)
+        # The engine hands over parsed JSON, whose keys are Strings; tools declare
+        # keyword parameters, so symbolize first or every parameterised tool fails with
+        # "unknown keyword" when called from the LLM path.
+        result = tool.func.call(**(args || {}).transform_keys(&:to_sym))
         result
       rescue => e
         { error: e.message }

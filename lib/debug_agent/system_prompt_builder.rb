@@ -19,6 +19,7 @@ module DebugAgent
     'runtime'       => 'Runtime Info',
     'system'        => 'System Info',
     'disk'          => 'System Info',
+    'resource'      => 'System Info',   # get_resource_limits
     'environment'   => 'Environment & Config',
     # Threads & Locks
     'thread'        => 'Threads & Locks',
@@ -41,6 +42,7 @@ module DebugAgent
     'http'          => 'HTTP Requests',
     'outbound'      => 'HTTP Requests',
     'faraday'       => 'HTTP Requests',
+    'tcp'           => 'Network',       # get_tcp_connection_states
     # Database
     'active_record' => 'Database',
     'migration'     => 'Database Migration',

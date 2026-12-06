@@ -1,12 +1,12 @@
 # Ruby Debug Agent
 
 [![Gem Version](https://img.shields.io/badge/gem-debug--agent-red)](https://github.com/topcheer/ruby-debug-agent)
-![Tools](https://img.shields.io/badge/tools-96-blue)
-![Inspectors](https://img.shields.io/badge/inspectors-36-green)
+![Tools](https://img.shields.io/badge/tools-100-blue)
+![Inspectors](https://img.shields.io/badge/inspectors-37-green)
 ![Ruby](https://img.shields.io/badge/Ruby-2.7%2B-CC342D)
 ![Gem](https://img.shields.io/badge/gem-debug--agent-red)
 
-An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, and more — **96 diagnostic tools across 36 inspectors**.
+An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, resource limits, and more — **100 diagnostic tools across 37 inspectors**.
 
 ## Version Support
 
@@ -71,10 +71,10 @@ http://localhost:4567/agent
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **96 diagnostic tools** across **36 inspectors** (92 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **100 diagnostic tools** across **37 inspectors** (96 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (96)
+## Inspectors & Tools (100)
 
 ### GC Inspector
 | Tool | Description |
@@ -123,8 +123,20 @@ http://localhost:4567/agent
 | Tool | Description |
 |------|-------------|
 | `get_recent_requests` | Recent HTTP requests ring buffer |
+| `get_active_requests` | HTTP requests in flight right now, oldest first, with age; only requests wrapped with `DebugAgent.begin_request` are tracked. Long-lived entries point at stuck handlers or slow downstream calls |
+| `get_slow_requests` | Slowest requests by duration (optional `threshold_ms`, max 20) |
 | `get_error_requests` | Error requests (4xx/5xx) |
 | `get_request_stats` | P50/P95/P99 latency, error rate |
+
+The tracker only sees requests your app reports. Wrap handlers with `DebugAgent.begin_request` (tracks the
+request while it runs, then records it with its real duration) or call
+`DebugAgent::HttpRequestTracker.record(method, path, status, duration_ms, client)` yourself:
+
+```ruby
+finish = DebugAgent.begin_request(request.request_method, request.path, client_ip)
+# ... handle the request ...
+finish.call(status) # status = the response code you are about to write; a second call is a no-op
+```
 
 ### System Inspector
 | Tool | Description |
@@ -132,6 +144,20 @@ http://localhost:4567/agent
 | `get_system_info` | Hostname, CPU cores, disk |
 | `get_disk_usage` | Disk usage for the working directory |
 | `get_environment_variables` | Environment variables (masked secrets) |
+
+### Resource Limits Inspector
+Answers "is this process starved?" - the first thing to check for latency in Kubernetes.
+
+| Tool | Description |
+|------|-------------|
+| `get_resource_limits` | CPU/memory/pids limits of this process's cgroup (container quota), CPU throttling, OOM kills, pressure stall info and the open-files rlimit, with headroom warnings |
+| `get_tcp_connection_states` | TCP sockets of the host by state (ESTABLISHED, CLOSE_WAIT, TIME_WAIT, ...) and the busiest remote endpoints; CLOSE_WAIT growth signals a connection leak |
+
+`get_resource_limits` reads cgroup v2 and v1 files on Linux (`/proc/self/cgroup` locates them) and
+reports `available: false` with a reason elsewhere; a missing file leaves its field `null`.
+`get_tcp_connection_states` reads `/proc/net/tcp{,6}` on Linux and runs the fixed command
+`netstat -an -p tcp` (2 s timeout) on macOS/Windows; if the TCP table is hidden it reports
+`available: false` instead of "0 connections". Both are read-only.
 
 ### Redis Inspector
 | Tool | Description |

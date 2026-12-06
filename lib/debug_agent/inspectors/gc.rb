@@ -10,10 +10,11 @@ module DebugAgent
       minor_gc_count: stats[:minor_gc_count],
       total_allocated_objects: stats[:total_allocated_objects],
       total_freed_objects: stats[:total_freed_objects],
-      heap_allocation_pages: stats[:heap_length],
+      heap_allocation_pages: stats[:heap_length] || stats[:heap_allocated_pages],
       heap_eden_pages: stats[:heap_eden_pages],
       heap_tomb_pages: stats[:heap_tomb_pages],
-      total_slots: stats[:heap_length] * 512,
+      # heap_length was renamed to heap_allocated_pages on Ruby 3.x; stay nil-safe.
+      total_slots: (stats[:heap_length] || stats[:heap_allocated_pages] || 0) * 512,
       live_slots: stats[:heap_live_slots],
       free_slots: stats[:heap_free_slots],
       old_objects: stats[:old_objects],

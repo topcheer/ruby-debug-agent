@@ -46,6 +46,7 @@ require_relative 'debug_agent/inspectors/leak_detector'
 require_relative 'debug_agent/inspectors/build_info'
 require_relative 'debug_agent/inspectors/snapshot'
 require_relative 'debug_agent/inspectors/service_registry'
+require_relative 'debug_agent/inspectors/resource_limits'
 
 module DebugAgent
   class Error < StandardError; end
