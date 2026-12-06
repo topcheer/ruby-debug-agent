@@ -1,12 +1,12 @@
 # Ruby Debug Agent
 
 [![Gem Version](https://img.shields.io/badge/gem-debug--agent-red)](https://github.com/topcheer/ruby-debug-agent)
-![Tools](https://img.shields.io/badge/tools-98-blue)
+![Tools](https://img.shields.io/badge/tools-96-blue)
 ![Inspectors](https://img.shields.io/badge/inspectors-36-green)
 ![Ruby](https://img.shields.io/badge/Ruby-2.7%2B-CC342D)
 ![Gem](https://img.shields.io/badge/gem-debug--agent-red)
 
-An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, and more — **98 diagnostic tools across 36 inspectors**.
+An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, and more — **96 diagnostic tools across 36 inspectors**.
 
 ## Version Support
 
@@ -71,17 +71,18 @@ http://localhost:4567/agent
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **98 diagnostic tools** across **36 inspectors**
+- **96 diagnostic tools** across **36 inspectors** (92 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (98)
+## Inspectors & Tools (96)
 
 ### GC Inspector
 | Tool | Description |
 |------|-------------|
 | `get_gc_stats` | GC.stat details: count, heap pages, slots, total allocated objects |
 | `get_gc_profiler` | GC::Profiler data if available |
-| `force_gc` | Trigger full GC (GC.start full_mark: true) |
+| `force_gc` | Trigger full GC (GC.start full_mark: true) *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
+| `get_gc_profiler_detail` | Get GC::Profiler raw data with computed stats: total time, count, min/avg/max GC time, total mark and sweep time, per-GC entries |
 
 ### ObjectSpace Inspector
 | Tool | Description |
@@ -96,7 +97,6 @@ http://localhost:4567/agent
 | `get_thread_list` | List all threads with status and backtrace summary |
 | `get_thread_count` | Thread count |
 | `get_main_thread_info` | Main thread priority, status |
-| `get_thread_backtrace` | Full backtrace for a specific thread |
 
 ### Route Inspector
 | Tool | Description |
@@ -109,21 +109,20 @@ http://localhost:4567/agent
 |------|-------------|
 | `get_process_info` | PID, ppid, platform, Ruby version, uptime |
 | `get_cpu_time` | Process.times() user/sys CPU time |
-| `get_environment_variables` | Environment variables (masked secrets) |
-| `get_process_memory` | Process RSS, VMS, and memory growth trend |
 
 ### Runtime Inspector
 | Tool | Description |
 |------|-------------|
-| `get_ruby_info` | Ruby version, engine, platform, RUBYOPT |
-| `get_memory_info` | RSS memory usage |
-| `get_load_average` | System load average |
+| `get_memory_summary` | Get process memory usage: RSS, object counts |
+| `get_object_allocations` | Get top memory allocation sites using ObjectSpace tracing |
+| `get_runtime_info` | Get Ruby runtime info: version, platform, PID |
+| `get_thread_summary` | Get thread count and list |
+| `trigger_gc` | Trigger GC and show before/after comparison *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 
 ### HTTP Tracker Inspector
 | Tool | Description |
 |------|-------------|
 | `get_recent_requests` | Recent HTTP requests ring buffer |
-| `get_slow_requests` | Slowest requests by duration |
 | `get_error_requests` | Error requests (4xx/5xx) |
 | `get_request_stats` | P50/P95/P99 latency, error rate |
 
@@ -132,29 +131,29 @@ http://localhost:4567/agent
 |------|-------------|
 | `get_system_info` | Hostname, CPU cores, disk |
 | `get_disk_usage` | Disk usage for the working directory |
-| `get_file_descriptors` | Open file descriptor count |
+| `get_environment_variables` | Environment variables (masked secrets) |
 
 ### Redis Inspector
 | Tool | Description |
 |------|-------------|
 | `get_redis_info` | Redis server info: memory, clients, persistence |
-| `get_redis_keys` | Scan Redis keyspace with pattern matching |
-| `get_redis_slowlog` | Redis slow query log entries |
-| `get_redis_stats` | Per-command call count, hit/miss ratio, keyspace stats |
+| `get_redis_db_size` | Execute Redis DBSIZE command (number of keys in current db) |
+| `get_redis_latency` | Measure Redis PING latency over 10 samples (min/avg/max in ms) |
+| `get_redis_pool_stats` | Get Redis connection pool stats: registered clients, pool size, available/in-use connections, host, port, db |
 
 ### Rails Inspector
 | Tool | Description |
 |------|-------------|
 | `get_rails_models` | List ActiveRecord models with table names and associations |
 | `get_rails_routes` | List Rails routes with helper names and HTTP verbs |
-| `get_rails_db_schema` | Database schema version and pending migrations |
+| `get_rails_schema` | Get ActiveRecord schema cache: table names and column definitions (uses ActiveRecord::Base.connection.tables) |
 
 ### Sidekiq Inspector
 | Tool | Description |
 |------|-------------|
 | `get_sidekiq_queues` | Queue list with depth, latency, and size |
 | `get_sidekiq_workers` | Active Sidekiq workers with job and host info |
-| `get_sidekiq_jobs` | Inspect jobs in a queue/retry set with payload |
+| `get_sidekiq_retries` | Get Sidekiq retry set: count and sample jobs (requires sidekiq) |
 
 ### Puma Inspector
 | Tool | Description |
@@ -164,23 +163,23 @@ http://localhost:4567/agent
 ### Fibers/Signals Inspector
 | Tool | Description |
 |------|-------------|
-| `get_fiber_list` | List active Ruby Fibers with state and backtrace |
 | `get_signal_handlers` | List registered signal handlers (Signal.trap) |
-| `get_trap_handlers` | Inspect trap handlers for SIGINT, SIGTERM, etc. |
+| `get_encoding_info` | Get Ruby encoding info: Encoding.list, default external/internal/locale encodings |
+| `get_fiber_info` | List alive fibers (Ruby 3.0+ via Fiber.list) with status and backtrace |
 
 ### Logging Inspector
 | Tool | Description |
 |------|-------------|
 | `get_log_buffer` | Recent log entries from the built-in ring buffer |
 | `get_logger_info` | Current log level and configuration for registered loggers |
-| `set_log_level` | Dynamically set the log level for a registered logger |
+| `set_log_level` | Dynamically set the log level for a registered logger *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 
 ### Cache Inspector
 | Tool | Description |
 |------|-------------|
 | `get_cache_stats` | Stats for registered caches (hit rate, miss count, key count) |
 | `get_cache_keys` | List keys from a registered cache with optional prefix filter |
-| `clear_cache` | Clear all entries from a registered cache |
+| `clear_cache` | Clear all entries from a registered cache *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 
 ### Outbound HTTP Inspector
 | Tool | Description |
@@ -209,80 +208,113 @@ http://localhost:4567/agent
 |------|-------------|
 | `get_concurrent_state` | Ruby concurrency primitives state (Mutex, ConditionVariable, Queue) |
 
-### Deadlock & Lock Contention Inspector (v0.6.0)
+### Deadlock & Lock Contention Inspector
 | Tool | Description |
 |------|-------------|
 | `get_lock_contention` | Mutex contention stats (wait time, hold time, acquisition count) |
 | `detect_deadlock` | Analyze all threads for deadlock patterns (circular wait detection) |
-| `get_mutex_stats` | Per-lock statistics: total acquisitions, contentions, average wait time |
+| `get_gvl_stats` | Global VM Lock (GVL) stats for Ruby 3.2+: GVL wait time, thread switch count, GC profiler data, and VM statistics |
 
-### Database Migration Inspector (v0.6.0)
+### Database Migration Inspector
 | Tool | Description |
 |------|-------------|
 | `get_migration_status` | Current schema version, applied count, last migration applied |
 | `get_pending_migrations` | Migrations not yet applied (version, description, dependencies) |
 | `get_migration_history` | Applied migration history (version, applied_at, duration_ms) |
 
-### Configuration Inspector (v0.6.0)
+### Configuration Inspector
 | Tool | Description |
 |------|-------------|
 | `get_config_snapshot` | All registered config values (sensitive keys masked) |
-| `get_env_vars_masked` | Process environment variables with secret values redacted |
 | `get_config_sources` | Config source hierarchy (env, file, defaults) with effective values |
+| `get_env_vars` | Dump environment variables (ENV) with optional prefix filter. Sensitive values are automatically masked |
 
-### Feature Flags Inspector (v0.6.0)
+### Feature Flags Inspector
 | Tool | Description |
 |------|-------------|
 | `get_feature_flags` | List all registered feature flags with current state |
-| `evaluate_feature_flag` | Evaluate a specific flag for a given context/user |
+| `evaluate_flag` | Evaluate a feature flag for a given context/user. Returns enabled state and variant for the specified flag |
 
-### Endpoint Testing Inspector (v0.6.0)
+### Endpoint Testing Inspector
 | Tool | Description |
 |------|-------------|
 | `test_endpoint` | Make an HTTP request to own app, return full response (status, headers, body) |
 | `batch_test_endpoints` | Test multiple endpoints in one call with aggregated results |
 | `get_endpoint_coverage` | Compare registered routes vs tested endpoints (coverage report) |
 
-### Connection Pool Inspector (v0.6.0)
+### Connection Pool Inspector
 | Tool | Description |
 |------|-------------|
 | `get_pool_details` | Detailed DB pool stats (pool size, active, idle, waiting, max) |
 | `detect_pool_leaks` | Heuristic leak detection (growing pool, high wait ratio, saturation) |
 | `get_pool_wait_stats` | Connection acquire wait stats (avg, P95, max wait, timeout count) |
 
-### CPU Profiler Inspector (v0.7.0)
+### CPU Profiler Inspector
 | Tool | Description |
 |------|-------------|
 | `start_cpu_profile` | Start a CPU profiling session (stackprof/stackprof-native) |
 | `stop_cpu_profile` | Stop CPU profiling and return collected profile data |
 | `get_top_functions` | Get top CPU-consuming functions from the current profile |
 
-### Memory Leak Detector Inspector (v0.7.0)
+### Memory Leak Detector Inspector
 | Tool | Description |
 |------|-------------|
 | `take_heap_snapshot` | Capture an ObjectSpace heap snapshot for leak analysis |
 | `compare_heap_snapshots` | Compare two heap snapshots to identify object growth |
 | `get_leak_candidates` | Identify objects likely to be memory leaks |
 
-### Deployment/Build Info Inspector (v0.7.0)
+### Deployment/Build Info Inspector
 | Tool | Description |
 |------|-------------|
 | `get_build_info` | Build version, commit hash, and gem metadata |
 | `get_deployment_info` | Deployment environment, container, and orchestration metadata |
-| `get_runtime_version` | Ruby interpreter version, engine, and platform details |
+| `get_runtime_versions` | Get versions of key gems: rails, sinatra, sidekiq, redis, puma if loaded |
 
-### Snapshot & Diff Inspector (v0.7.0)
+### Snapshot & Diff Inspector
 | Tool | Description |
 |------|-------------|
 | `take_snapshot` | Capture a runtime state snapshot |
 | `compare_snapshots` | Compare two snapshots to identify state changes |
 | `list_snapshots` | List all saved snapshots with timestamps |
 
-### Service Registry Inspector (v0.7.0)
+### Service Registry Inspector
 | Tool | Description |
 |------|-------------|
 | `get_registered_services` | List all registered application services |
 | `get_service_dependencies` | Map service-to-service dependency graph |
+
+### Error Tracking Inspector
+| Tool | Description |
+|------|-------------|
+| `get_error_patterns` | Group captured errors by exception class to identify recurring patterns |
+| `get_error_stats` | Get error statistics: total errors, rate per minute, and top error types |
+| `get_recent_errors` | Get recent unhandled exceptions captured by the agent (ring buffer, max 50). Each entry: timestamp, class, message, backtrace |
+
+### Health Inspector
+| Tool | Description |
+|------|-------------|
+| `get_health_detail` | Deep dive into a specific health check component for detailed diagnostics |
+| `get_health_status` | Run all registered health checks and report status per component: UP, DOWN, or DEGRADED |
+
+### Scheduler Inspector
+| Tool | Description |
+|------|-------------|
+| `get_job_history` | Get recent execution history for scheduled jobs: run times, duration, success/failure |
+| `get_scheduled_jobs` | List scheduled jobs from Sidekiq::Cron, rufus-scheduler, whenever, or custom Thread-based timers. Shows schedule, last run, and status |
+
+### Security Inspector
+| Tool | Description |
+|------|-------------|
+| `get_active_sessions` | List active sessions from registered session stores (Rack::Session, ActiveRecord::Session). Shows session ID, user, creation, and expiry |
+| `get_auth_config` | List registered auth configurations (Devise, Warden, OmniAuth, Rack auth). Shows strategy, whether a secret is present, and token expiry |
+| `get_cors_config` | Show CORS settings (Rack::Cors config: allowed origins, methods, headers) |
+
+### WebSocket Inspector
+| Tool | Description |
+|------|-------------|
+| `get_ws_channels` | Get WebSocket channels with subscriber counts (ActionCable channels or custom pub/sub) |
+| `get_ws_connections` | Get active WebSocket connections (faye-websocket, websocket-driver, ActionCable). Shows connection ID, remote address, connected since, and message counts |
+| `get_ws_stats` | Get WebSocket statistics: total connections, total messages, messages per connection, uptime |
 
 ## Custom Tools
 
