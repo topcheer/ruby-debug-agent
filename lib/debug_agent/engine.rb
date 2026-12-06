@@ -34,6 +34,8 @@ module DebugAgent
 
     def initialize(config = nil)
       @config = config || Config.from_env
+      DebugAgent.set_allow_mutating_tools(@config.allow_mutating_tools)
+      DebugAgent.warn_if_unauthenticated(@config)
       @llm = LLMClient.new(@config.llm)
       @tools = REGISTRY
 
@@ -64,11 +66,57 @@ module DebugAgent
       end
     end
 
+    # Number of live sessions (diagnostics / tests).
+    def session_count
+      @mutex.synchronize { @sessions.length }
+    end
+
     private
 
     def get_or_create_session(session_id)
+      session_id = 'default' if session_id.nil? || session_id.empty?
+
       @mutex.synchronize do
-        @sessions[session_id] ||= ChatSession.new(session_id)
+        session = @sessions[session_id]
+        if session
+          if session_expired?(session)
+            # Idle beyond the TTL: drop the stale history and start over.
+            session = new_session(session_id)
+            @sessions[session_id] = session
+          end
+          return session
+        end
+
+        session = new_session(session_id)
+        @sessions[session_id] = session
+        evict_overflow_sessions
+        session
+      end
+    end
+
+    def new_session(session_id)
+      ChatSession.new(session_id, @config.max_history_messages)
+    end
+
+    def session_expired?(session)
+      ttl = @config.session_ttl_seconds
+      return false if ttl.nil? || ttl <= 0
+
+      Time.now - session.last_active_at > ttl
+    end
+
+    # Keeps the session table within max_sessions by dropping the
+    # least-recently-active sessions. 0 (or nil) disables the cap.
+    # Caller holds @mutex.
+    def evict_overflow_sessions
+      max = @config.max_sessions
+      return if max.nil? || max <= 0
+
+      while @sessions.length > max
+        oldest_id = @sessions.min_by { |_id, s| s.last_active_at }&.first
+        break if oldest_id.nil?
+
+        @sessions.delete(oldest_id)
       end
     end
 
@@ -157,6 +205,26 @@ module DebugAgent
       handler = EngineStreamHandler.new(cb)
       @llm.chat_stream_raw(final_messages, [], 'none', handler)
       cb.on_complete
+    end
+  end
+
+  UNAUTHENTICATED_WARNING = '[debug-agent] WARNING: DEBUG_AGENT_API_KEY is not set - the agent UI and API ' \
+                            'are unauthenticated; anyone who can reach this port can drive the LLM and ' \
+                            'diagnostic tools (safe on localhost only).'.freeze
+
+  class << self
+    # Emits a one-line startup warning (stderr only) the first time an engine
+    # is created without an API key: anyone who can reach the port can then
+    # drive the LLM and every diagnostic tool. Does not change behaviour - only
+    # the operator can decide whether the port is reachable. Nothing is printed
+    # when a key is configured.
+    def warn_if_unauthenticated(config)
+      key = config.respond_to?(:api_key) ? config.api_key.to_s : ''
+      return unless key.empty?
+      return if @unauthenticated_warned
+
+      @unauthenticated_warned = true
+      warn UNAUTHENTICATED_WARNING
     end
   end
 end

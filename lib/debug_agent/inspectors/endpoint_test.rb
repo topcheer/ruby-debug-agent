@@ -54,6 +54,10 @@ module DebugAgent
       port = app_port
       host = app_host
 
+      # The URL is built from a fixed host/port; the path is the only
+      # caller-controlled part, so it must stay an absolute path on this host
+      # (rejects "@evil.com/x", "//evil.com", absolute URLs, backslashes,
+      # control characters).
       uri = URI("http://#{host}:#{port}#{path}")
       http = Net::HTTP.new(uri.host, uri.port)
       http.read_timeout = 30
@@ -100,6 +104,24 @@ module DebugAgent
     rescue => e
       { error: "Request failed: #{e.message}", method: method, path: path }
     end
+
+    # True for an absolute path that cannot move the request to another host.
+    def valid_endpoint_path?(path)
+      path.is_a?(String) && path.start_with?('/') &&
+        !path.start_with?('//') && path !~ /[\\\s\x00-\x1f\x7f]/
+    end
+
+    def endpoint_path_error
+      { error: 'path must be relative and start with /' }
+    end
+
+    def mutating_method_refused?(method)
+      !DebugAgent.safe_http_method?(method) && !DebugAgent.mutating_tools_allowed?
+    end
+
+    def endpoint_disabled_error(method, path)
+      { error: "#{method} #{path} is #{DebugAgent::MUTATING_DISABLED}" }
+    end
   end
 
   register_tool('test_endpoint',
@@ -109,10 +131,14 @@ module DebugAgent
                 path: { type: 'string', description: 'Request path (e.g. /api/orders)', required: true },
                 headers: { type: 'object', description: 'Optional HTTP headers as key-value pairs (e.g. {"X-API-Key": "demo-key-12345"})', required: false },
                 body: { type: 'string', description: 'Optional request body (JSON string for POST/PUT)', required: false }) do |method:, path:, headers: nil, body: nil|
-    method_up = method.to_s.upcase
+    method_up = method.to_s.strip.upcase
+    method_up = 'GET' if method_up.empty?
     unless %w[GET POST PUT DELETE PATCH HEAD OPTIONS].include?(method_up)
       next { error: "Unsupported HTTP method: #{method}. Use GET, POST, PUT, DELETE, PATCH, HEAD, or OPTIONS." }
     end
+
+    next endpoint_path_error unless valid_endpoint_path?(path)
+    next endpoint_disabled_error(method_up, path) if mutating_method_refused?(method_up)
 
     result = perform_http_request(method_up, path, headers, body)
 
@@ -144,6 +170,14 @@ module DebugAgent
 
       unless path
         next { method: method, path: '(missing)', error: 'Missing required field: path' }
+      end
+
+      # Per-entry refusals: the remaining entries still run.
+      unless valid_endpoint_path?(path)
+        next { method: method, path: path, error: endpoint_path_error[:error], passed: false }
+      end
+      if mutating_method_refused?(method)
+        next { method: method, path: path, error: endpoint_disabled_error(method, path)[:error], passed: false }
       end
 
       http_result = perform_http_request(method, path, headers, body)

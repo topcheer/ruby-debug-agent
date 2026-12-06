@@ -154,7 +154,8 @@ module DebugAgent
 
   register_tool('clear_cache',
                 'Clear a registered cache (destructive: removes all entries)',
-                name: { type: 'string', description: 'Registered cache name (optional, defaults to first)', required: false }) do |name: nil|
+                name: { type: 'string', description: 'Registered cache name (optional, defaults to first)', required: false },
+                mutating: true) do |name: nil|
     if caches.empty?
       next { error: 'No caches registered. Call DebugAgent.register_cache(:name, cache).' }
     end

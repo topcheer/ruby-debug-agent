@@ -29,7 +29,7 @@ module DebugAgent
     }
   end
 
-  register_tool('trigger_gc', 'Trigger GC and show before/after comparison') do
+  register_tool('trigger_gc', 'Trigger GC and show before/after comparison', mutating: true) do
     before = ObjectSpace.count_objects.values.sum
     GC.start
     after = ObjectSpace.count_objects.values.sum

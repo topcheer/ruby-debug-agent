@@ -115,8 +115,8 @@ module DebugAgent
     { error: e.message }
   end
 
-  register_tool('force_gc',
-                'Trigger a full garbage collection (GC.start with full_mark) and show before/after comparison') do
+  mutating_tool('force_gc',
+               'Trigger a full garbage collection (GC.start with full_mark) and show before/after comparison') do
     before_stats = GC.stat
     before_objects = ObjectSpace.count_objects.values.sum
 

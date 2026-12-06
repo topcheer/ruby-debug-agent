@@ -7,7 +7,12 @@ module DebugAgent
     end
   end
 
-  ToolDefinition = Struct.new(:name, :description, :func, :params, keyword_init: true)
+  # ToolDefinition.mutating marks tools that change runtime state, affect
+  # business data, or call the host app with a non-safe HTTP method (see
+  # DebugAgent.safe_http_method?). Mutating tools are hidden from the LLM and
+  # from /api/tools and refused by ToolRegistry#execute unless
+  # DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true.
+  ToolDefinition = Struct.new(:name, :description, :func, :params, :mutating, keyword_init: true)
 
   class ToolRegistry
     def initialize
@@ -22,13 +27,21 @@ module DebugAgent
       @tools[name]
     end
 
+    # Schemas for every tool the LLM may call. Mutating tools are omitted
+    # while they are disabled.
     def all_schemas
-      @tools.values.map(&:to_schema)
+      visible_tools.map(&:to_schema)
     end
 
+    # Runs a registered tool by name. Mutating tools are refused while they
+    # are disabled; tool errors are returned as a structured {error: ...} hash.
     def execute(name, args)
       tool = @tools[name]
       return { error: "Unknown tool: #{name}" } unless tool
+
+      if tool.mutating && !DebugAgent.mutating_tools_allowed?
+        return { error: "#{name} is #{MUTATING_DISABLED}" }
+      end
 
       begin
         result = tool.func.call(**args)
@@ -38,8 +51,21 @@ module DebugAgent
       end
     end
 
+    # Names of the tools the LLM may call (mutating tools omitted while off).
     def names
-      @tools.keys
+      visible_tools.map(&:name)
+    end
+
+    def mutating?(name)
+      tool = @tools[name]
+      tool ? tool.mutating == true : false
+    end
+
+    private
+
+    def visible_tools
+      allowed = DebugAgent.mutating_tools_allowed?
+      @tools.values.reject { |tool| tool.mutating && !allowed }
     end
   end
 
@@ -74,22 +100,61 @@ module DebugAgent
   # Patch Struct to include schema method
   ToolDefinition.prepend(ToolDefinitionExt)
 
+  # Refusal message for a mutating tool while mutating tools are off.
+  MUTATING_DISABLED = 'disabled: this tool changes state and mutating tools are off ' \
+                      '(set DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true)'.freeze
+
   # Global registry singleton
   REGISTRY = ToolRegistry.new
+
+  SAFE_HTTP_METHODS = ['', 'GET', 'HEAD', 'OPTIONS'].freeze
 
   module ClassMethods
     def registry
       REGISTRY
     end
 
-    def register_tool(name, description, params = {}, &block)
-      tool = ToolDefinition.new(
+    # Registers a read-only tool. Pass mutating: true for a tool with side
+    # effects (or use mutating_tool): it is then hidden and refused until
+    # set_allow_mutating_tools(true) / DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true.
+    #
+    #   DebugAgent.register_tool('purge_tmp', 'Remove tmp files', mutating: true) { ... }
+    def register_tool(name, description, params = nil, mutating: false, **extra_params, &block)
+      REGISTRY.register(build_tool(name, description, params, extra_params, mutating, block))
+    end
+
+    # Registers a tool with side effects (GC, log level, cache clears,
+    # non-safe HTTP to the host app) - see ToolDefinition.mutating.
+    def mutating_tool(name, description, params = nil, **extra_params, &block)
+      REGISTRY.register(build_tool(name, description, params, extra_params, true, block))
+    end
+
+    # Enables or disables mutating tools for the global registry.
+    def set_allow_mutating_tools(allowed)
+      @allow_mutating_tools = allowed ? true : false
+    end
+
+    # Whether mutating tools are currently enabled (default: false).
+    def mutating_tools_allowed?
+      @allow_mutating_tools == true
+    end
+
+    # Whether an HTTP method is read-only (GET/HEAD/OPTIONS; empty = GET).
+    def safe_http_method?(method)
+      SAFE_HTTP_METHODS.include?(method.to_s.strip.upcase)
+    end
+
+    private
+
+    def build_tool(name, description, params, extra_params, mutating, block)
+      params = (params || {}).merge(extra_params || {})
+      ToolDefinition.new(
         name: name,
         description: description,
         func: block,
-        params: params
+        params: params,
+        mutating: mutating ? true : false
       )
-      REGISTRY.register(tool)
     end
   end
 

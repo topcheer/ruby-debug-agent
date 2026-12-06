@@ -1,3 +1,5 @@
+require 'json'
+
 module DebugAgent
   LLMConfig = Struct.new(
     :base_url, :api_key, :model, :temperature, :max_tokens,
@@ -19,16 +21,122 @@ module DebugAgent
       self.context_window_tokens ||= 100_000
       self
     end
-  end
 
-  Config = Struct.new(:enabled, :base_path, :llm, keyword_init: true) do
-    def self.from_env
-      llm = LLMConfig.new.defaults!
-      new(
-        enabled: ENV.fetch('DEBUG_AGENT_ENABLED', 'true') == 'true',
-        base_path: ENV.fetch('DEBUG_AGENT_BASE_PATH', '/agent'),
-        llm: llm
-      )
+    # The LLM api key is a secret: keep it out of inspect/serialization output.
+    def to_h
+      super.tap { |h| h[:api_key] = '[REDACTED]' unless h[:api_key].to_s.empty? }
+    end
+
+    def to_json(*args)
+      to_h.to_json(*args)
+    end
+
+    def inspect
+      fields = to_h.map { |field, value| "#{field}=#{value.inspect}" }
+      "#<struct #{self.class.name} #{fields.join(', ')}>"
     end
   end
+
+  # Agent configuration, env-driven (see Config.from_env).
+  #
+  # Hardening fields:
+  #   api_key               non-empty → UI and all /api/* require the key
+  #   cors_origin           Access-Control-Allow-Origin (see MiddlewareCore.cors_headers)
+  #   max_sessions          session table cap (LRU eviction); 0 = unlimited
+  #   session_ttl_seconds   idle > ttl → fresh history on next use; 0 = never
+  #   max_history_messages  stored messages per session (whole rounds); 0 = unlimited
+  #   max_body_bytes        POST body limit (413 beyond)
+  #   rate_limit_per_minute POST /api/chat per client IP; 0 = unlimited
+  #   allow_mutating_tools  true → tools with side effects (trigger_gc,
+  #                          set_log_level, clear_cache, non-GET/HEAD/OPTIONS
+  #                          test_endpoint requests) are offered and run.
+  #                          false (default) → hidden from the LLM and refused.
+  #
+  # Every field is optional: a nil value falls back to DEFAULTS.
+  Config = Struct.new(
+    :enabled, :base_path, :llm,
+    :api_key, :cors_origin, :max_sessions, :session_ttl_seconds,
+    :max_history_messages, :max_body_bytes, :rate_limit_per_minute,
+    :allow_mutating_tools,
+    keyword_init: true
+  ) do
+    def self.from_env
+      new(
+        enabled: env_bool('DEBUG_AGENT_ENABLED', true),
+        base_path: ENV.fetch('DEBUG_AGENT_BASE_PATH', '/agent'),
+        api_key: ENV.fetch('DEBUG_AGENT_API_KEY', ''),
+        cors_origin: ENV.fetch('DEBUG_AGENT_CORS_ORIGIN', '*'),
+        max_sessions: env_int('DEBUG_AGENT_MAX_SESSIONS', 200),
+        session_ttl_seconds: env_int('DEBUG_AGENT_SESSION_TTL_SECONDS', 3600),
+        max_history_messages: env_int('DEBUG_AGENT_MAX_HISTORY', 100),
+        max_body_bytes: env_int('DEBUG_AGENT_MAX_BODY_BYTES', 1_048_576),
+        rate_limit_per_minute: env_int('DEBUG_AGENT_RATE_LIMIT', 60),
+        allow_mutating_tools: env_bool('DEBUG_AGENT_ALLOW_MUTATING_TOOLS', false),
+        llm: LLMConfig.new.defaults!
+      )
+    end
+
+    # Integer env value; unset, malformed or negative values fall back to the
+    # default (0 is valid and means "unlimited" / "off").
+    def self.env_int(key, default)
+      raw = ENV[key]
+      return default if raw.nil? || raw.strip.empty?
+
+      n = Integer(raw.strip, 10)
+      n.negative? ? default : n
+    rescue ArgumentError
+      default
+    end
+
+    # Boolean env value (same spellings as Go's strconv.ParseBool); unset or
+    # unparseable values fall back to the default.
+    def self.env_bool(key, default)
+      raw = ENV[key]
+      return default if raw.nil? || raw.strip.empty?
+
+      case raw.strip.downcase
+      when 'true', '1', 't' then true
+      when 'false', '0', 'f' then false
+      else default
+      end
+    end
+
+    # Fields a caller leaves out (nil) get their default, so configs built
+    # before the hardening fields existed keep the default behaviour.
+    def initialize(*args, &block)
+      super
+      Config::DEFAULTS.each { |field, value| self[field] = value if self[field].nil? }
+      self.llm = LLMConfig.new.defaults! if self.llm.nil?
+    end
+
+    # The agent api key is a secret: it is never included in to_h / to_json /
+    # inspect output.
+    def to_h
+      members.each_with_object({}) do |field, hash|
+        hash[field] = self[field] unless field == :api_key
+      end
+    end
+
+    def to_json(*args)
+      to_h.to_json(*args)
+    end
+
+    def inspect
+      fields = to_h.map { |field, value| "#{field}=#{value.inspect}" }
+      "#<struct #{self.class.name} #{fields.join(', ')}>"
+    end
+  end
+
+  Config::DEFAULTS = {
+    enabled: true,
+    base_path: '/agent',
+    api_key: '',
+    cors_origin: '*',
+    max_sessions: 200,
+    session_ttl_seconds: 3600,
+    max_history_messages: 100,
+    max_body_bytes: 1_048_576,
+    rate_limit_per_minute: 60,
+    allow_mutating_tools: false
+  }.freeze
 end

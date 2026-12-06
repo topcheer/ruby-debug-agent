@@ -25,7 +25,10 @@ jobs:
           bundler-cache: false
 
       - name: Install dependencies
-        run: bundle install || gem install json sinatra
+        run: bundle install || gem install json sinatra rspec
+
+      - name: Run tests
+        run: bundle exec rspec
 
       - name: Syntax check
         run: |

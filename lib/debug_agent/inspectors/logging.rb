@@ -140,7 +140,8 @@ module DebugAgent
   register_tool('set_log_level',
                 "Dynamically change a registered logger's level",
                 logger_name: { type: 'string', description: 'Registered logger name' },
-                level: { type: 'string', description: 'One of: debug, info, warn, error, fatal' }) do |logger_name:, level:|
+                level: { type: 'string', description: 'One of: debug, info, warn, error, fatal' },
+                mutating: true) do |logger_name:, level:|
     logger = loggers[logger_name.to_s]
     next({ error: "No logger registered under '#{logger_name}'" }) unless logger
     next({ error: 'Logger does not respond to level=' }) unless logger.respond_to?(:level=)
