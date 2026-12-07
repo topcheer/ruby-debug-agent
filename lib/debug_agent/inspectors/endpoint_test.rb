@@ -26,6 +26,12 @@ module DebugAgent
     def reset_tested_routes
       @tested_routes_lock.synchronize { @tested_routes.clear }
     end
+
+    # Thread-safe copy of the tested routes for get_endpoint_coverage (the
+    # lock itself is private state of this module).
+    def tested_routes_snapshot
+      @tested_routes_lock.synchronize { @tested_routes.dup }
+    end
   end
 
   class << self
@@ -270,7 +276,7 @@ module DebugAgent
       end
     end
 
-    tested = tested_routes_lock.synchronize { @tested_routes.dup }
+    tested = tested_routes_snapshot
     tested_routes_set = tested.map { |t| "#{t[:method]} #{t[:path]}" }.to_set rescue tested.map { |t| "#{t[:method]} #{t[:path]}" }
 
     # Match tested routes against app routes

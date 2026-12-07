@@ -12,6 +12,7 @@ require_relative 'debug_agent/middleware'
 # Auto-register built-in inspectors
 require_relative 'debug_agent/inspectors/runtime'
 require_relative 'debug_agent/inspectors/http_tracker'
+require_relative 'debug_agent/inspectors/network_config'
 require_relative 'debug_agent/inspectors/system'
 require_relative 'debug_agent/inspectors/gc'
 require_relative 'debug_agent/inspectors/object_space'

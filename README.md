@@ -1,12 +1,12 @@
 # Ruby Debug Agent
 
 [![Gem Version](https://img.shields.io/badge/gem-debug--agent-red)](https://github.com/topcheer/ruby-debug-agent)
-![Tools](https://img.shields.io/badge/tools-100-blue)
-![Inspectors](https://img.shields.io/badge/inspectors-37-green)
+![Tools](https://img.shields.io/badge/tools-102-blue)
+![Inspectors](https://img.shields.io/badge/inspectors-38-green)
 ![Ruby](https://img.shields.io/badge/Ruby-2.7%2B-CC342D)
 ![Gem](https://img.shields.io/badge/gem-debug--agent-red)
 
-An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, resource limits, and more — **100 diagnostic tools across 37 inspectors**.
+An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, resource limits, and more — **102 diagnostic tools across 38 inspectors**.
 
 ## Version Support
 
@@ -71,10 +71,10 @@ http://localhost:4567/agent
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **100 diagnostic tools** across **37 inspectors** (96 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **102 diagnostic tools** across **38 inspectors** (98 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (100)
+## Inspectors & Tools (102)
 
 ### GC Inspector
 | Tool | Description |
@@ -210,8 +210,14 @@ reports `available: false` with a reason elsewhere; a missing file leaves its fi
 ### Outbound HTTP Inspector
 | Tool | Description |
 |------|-------------|
+| `get_http_client_config` | Effective defaults of the runtime's default outbound HTTP client (Net::HTTP: open/read/write timeouts, keep-alive, proxy, redirects, TLS) with warnings for missing timeouts; no network I/O |
 | `get_http_connections` | HTTP client connection stats (Net::HTTP, connection pool) |
 | `get_outbound_summary` | Aggregated outbound HTTP call stats (total, avg latency, error rate) |
+
+### Network Inspector
+| Tool | Description |
+|------|-------------|
+| `get_dns_info` | DNS resolver configuration (nameservers, search domains, ndots) and a timed lookup of a hostname; performs a DNS lookup only, no connection |
 
 ### Metrics Inspector
 | Tool | Description |

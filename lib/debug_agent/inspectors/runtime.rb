@@ -2,19 +2,8 @@ require 'objspace'
 require 'thread'
 
 module DebugAgent
-  register_tool('get_gc_stats', 'Get GC statistics: count, time, live objects') do
-    stats = GC.stat
-    {
-      count: stats[:count],
-      major_gc_count: stats[:major_gc_count],
-      minor_gc_count: stats[:minor_gc_count],
-      total_allocated_objects: stats[:total_allocated_objects],
-      live_objects: ObjectSpace.count_objects[:T_OBJECT] || 0,
-      heap_pages: stats[:heap_length],
-      total_freed_objects: stats[:total_freed_objects]
-    }
-  end
-
+  # get_gc_stats lives in inspectors/gc.rb (the richer definition); this file
+  # used to register a second, shadowed one that was never reachable.
   register_tool('get_memory_summary', 'Get process memory usage: RSS, object counts') do
     rss = `ps -o rss= -p #{Process.pid}`.to_i / 1024.0
     counts = ObjectSpace.count_objects

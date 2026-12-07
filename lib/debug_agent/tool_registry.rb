@@ -34,7 +34,10 @@ module DebugAgent
     end
 
     # Runs a registered tool by name. Mutating tools are refused while they
-    # are disabled; tool errors are returned as a structured {error: ...} hash.
+    # are disabled; parameters the tool declares as required are validated
+    # before the call (an omitted one yields {error: "<name> is required"}
+    # instead of an ArgumentError from the keyword list); other tool errors are
+    # returned as a structured {error: ...} hash.
     def execute(name, args)
       tool = @tools[name]
       return { error: "Unknown tool: #{name}" } unless tool
@@ -43,12 +46,17 @@ module DebugAgent
         return { error: "#{name} is #{MUTATING_DISABLED}" }
       end
 
+      args = {} unless args.is_a?(Hash)
+      missing = missing_required_params(tool, args)
+      unless missing.empty?
+        return { error: "#{missing.join(', ')} #{missing.length == 1 ? 'is' : 'are'} required" }
+      end
+
       begin
         # The engine hands over parsed JSON, whose keys are Strings; tools declare
         # keyword parameters, so symbolize first or every parameterised tool fails with
         # "unknown keyword" when called from the LLM path.
-        result = tool.func.call(**(args || {}).transform_keys(&:to_sym))
-        result
+        tool.func.call(**args.transform_keys(&:to_sym))
       rescue => e
         { error: e.message }
       end
@@ -65,6 +73,26 @@ module DebugAgent
     end
 
     private
+
+    # Declared parameters (required unless their schema says required: false)
+    # whose key the caller omitted entirely (Symbol or String key). A key that
+    # is present keeps the tool's own validation in charge (nil, false and '' are
+    # passed through, so the endpoint path guard still answers nil paths).
+    def missing_required_params(tool, args)
+      (tool.params || {}).filter_map do |pname, pmeta|
+        next if param_optional?(pmeta)
+
+        pname unless args.key?(pname.to_sym) || args.key?(pname.to_s)
+      end
+    end
+
+    # Param metadata is a Hash ({type:, description:, required:}) or a
+    # ToolParam; both are indexed with [].
+    def param_optional?(pmeta)
+      flag = pmeta[:required] if pmeta.respond_to?(:[])
+      flag = pmeta['required'] if flag.nil? && pmeta.is_a?(Hash) && pmeta.key?('required')
+      flag == false
+    end
 
     def visible_tools
       allowed = DebugAgent.mutating_tools_allowed?
@@ -107,6 +135,10 @@ module DebugAgent
   MUTATING_DISABLED = 'disabled: this tool changes state and mutating tools are off ' \
                       '(set DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true)'.freeze
 
+  # Tool blocks are installed as methods of this name on DebugAgent, so that
+  # `return` inside a tool body is legal (see ClassMethods#callable_from_block).
+  TOOL_METHOD_PREFIX = '__debug_agent_tool_'.freeze
+
   # Global registry singleton
   REGISTRY = ToolRegistry.new
 
@@ -120,6 +152,9 @@ module DebugAgent
     # Registers a read-only tool. Pass mutating: true for a tool with side
     # effects (or use mutating_tool): it is then hidden and refused until
     # set_allow_mutating_tools(true) / DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true.
+    # The block is installed as a method of DebugAgent, so it may use +return+
+    # or +next+ for early exits; parameters declared with required: true (the
+    # default) are validated before the block runs.
     #
     #   DebugAgent.register_tool('purge_tmp', 'Remove tmp files', mutating: true) { ... }
     def register_tool(name, description, params = nil, mutating: false, **extra_params, &block)
@@ -154,10 +189,27 @@ module DebugAgent
       ToolDefinition.new(
         name: name,
         description: description,
-        func: block,
+        func: callable_from_block(name, block),
         params: params,
         mutating: mutating ? true : false
       )
+    end
+
+    # Tool bodies are written like methods and use +return+ for early exits
+    # (dependency-missing branches). Run as a plain Proc through func.call, a
+    # +return+ raises LocalJumpError "unexpected return" once the defining frame
+    # is gone - 17 tools failed exactly when a dependency was absent. Defining
+    # the block as a method makes +return+ (and +next+) behave as in a method
+    # while keeping the block's keyword parameters, its lexical scope and
+    # self == DebugAgent, so bare calls of module helpers (redis_clients,
+    # endpoint_path_error, ...) keep resolving. The prefix keeps tool names
+    # from shadowing the module's own methods.
+    def callable_from_block(name, block)
+      raise ArgumentError, "tool '#{name}' must be registered with a block" unless block
+
+      method_name = "#{TOOL_METHOD_PREFIX}#{name}"
+      define_singleton_method(method_name, block)
+      method(method_name)
     end
   end
 
