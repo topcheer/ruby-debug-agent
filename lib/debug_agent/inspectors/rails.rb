@@ -9,13 +9,16 @@ module DebugAgent
     routes_set = ::Rails.application.routes.routes
 
     routes = routes_set.map do |route|
+      # RouteWrapper is the API behind `rails routes`: verb is always a String
+      # and internal? exists on every Rails version (Journey::Route changed both).
+      wrapper = DebugAgent.wrap_rails_route(route)
       {
-        name: route.name,
-        verb: route.verb.source.gsub(/[$^]/, ''),
-        path: route.path.spec.to_s,
-        controller: route.defaults[:controller]&.to_s,
-        action: route.defaults[:action]&.to_s,
-        internal: route.internal?
+        name: wrapper.name,
+        verb: DebugAgent.route_verb(wrapper),
+        path: DebugAgent.rails_route_path(wrapper),
+        controller: DebugAgent.rails_route_target(wrapper, :controller),
+        action: DebugAgent.rails_route_target(wrapper, :action),
+        internal: wrapper.respond_to?(:internal?) ? wrapper.internal? : false
       }
     end
 

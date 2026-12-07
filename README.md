@@ -60,6 +60,9 @@ Or install directly:
 gem install debug-agent
 ```
 
+The gem has no web-framework dependency: Sinatra (`sinatra`), Rack (`rackup`, `puma`)
+or Rails must already be in your Gemfile.
+
 ### 2. Integrate (Sinatra)
 
 ```ruby
@@ -69,8 +72,17 @@ require 'debug_agent'
 class MyApp < Sinatra::Base
   # One line to integrate
   register DebugAgent::Middleware
+
+  get '/hello' do
+    'hello'
+  end
 end
+
+# Sinatra::Base does not start by itself
+MyApp.run! if __FILE__ == $PROGRAM_NAME
 ```
+
+Save as `app.rb` and run `ruby app.rb` (Sinatra listens on `localhost:4567` by default).
 
 Or with Rails / any Rack app:
 
@@ -79,8 +91,20 @@ Or with Rails / any Rack app:
 config.middleware.use DebugAgent::RackMiddleware
 ```
 
+With `gem 'debug-agent'` in the Gemfile Rails loads the gem automatically; start with
+`bin/rails server` and open `http://localhost:3000/agent`.
+
 `DebugAgent::RackMiddleware` is plain Rack middleware: `use DebugAgent::RackMiddleware` in a
-Rackup file or `config.middleware.use` in Rails mounts the UI and API at `/agent`.
+Rackup file or `config.middleware.use` in Rails mounts the UI and API at `/agent`:
+
+```ruby
+# config.ru
+require 'debug_agent'
+use DebugAgent::RackMiddleware
+run lambda { |_env| [200, { 'content-type' => 'text/plain' }, ['hello']] } # your app
+```
+
+`rackup -p 9292 config.ru` then serves the UI at `http://localhost:9292/agent`.
 
 ### 3. Configure LLM
 
@@ -95,7 +119,7 @@ Supports any OpenAI-compatible endpoint.
 ### 4. Run and open
 
 ```
-http://localhost:4567/agent
+http://localhost:4567/agent     # Sinatra default port (Rails: 3000, rackup: 9292)
 ```
 
 ## Features
