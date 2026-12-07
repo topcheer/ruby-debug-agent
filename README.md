@@ -22,19 +22,42 @@ An AI-powered runtime debugging agent that embeds directly into your Ruby applic
 
 > Requires Ruby 2.7+ for pattern matching guards. Framework inspectors (Rails, Sidekiq, Puma) are optional and auto-detected via `defined?`.
 
+## Add it with an AI coding agent
+
+Paste the prompt below into your coding agent (Claude Code, Codex, Cursor, ggcode, Copilot, ...).
+It is self-contained: the agent detects your framework, mounts the debug agent, keeps secrets in the
+environment, verifies the build and reports back.
+
+```text
+Integrate the Ruby debug agent (gem debug-agent) into this repository. Full docs: https://github.com/topcheer/ruby-debug-agent#quick-start
+
+Steps:
+1. Detect the framework: Rails, Sinatra, Hanami, Rack, or other.
+2. Add the latest release from RubyGems to the Gemfile: gem 'debug-agent' (then bundle install).
+3. Mount the agent at /agent with the Rack middleware DebugAgent::RackMiddleware: Rails config.middleware.use DebugAgent::RackMiddleware in config/application.rb; Sinatra either use DebugAgent::RackMiddleware or register DebugAgent::Middleware; any Rack app use DebugAgent::RackMiddleware.
+4. Recommended: wrap request handling with finish = DebugAgent.begin_request(request.request_method, request.path, client_ip) and call finish(status) when the response finishes so in-flight and slow requests are visible.
+5. Document the environment variables without values: LLM_API_KEY (required), LLM_BASE_URL and LLM_MODEL (optional), DEBUG_AGENT_API_KEY for reachable environments.
+Constraints:
+- Configuration comes from environment variables only. Never hard-code keys and never commit secrets.
+- Do not change application behaviour, existing routes or middleware order beyond mounting the agent.
+- The agent has no authentication by default; that is only acceptable on localhost. Document DEBUG_AGENT_API_KEY (required on the UI and every /agent/api/* route) and DEBUG_AGENT_ENABLED=false for any reachable environment and do not weaken either.
+- Leave DEBUG_AGENT_ALLOW_MUTATING_TOOLS off: troubleshooting stays read-only unless I opt in.
+Finish by running the project's build and tests, then report: the files you changed, the environment variables I must set (names only), and the chat UI URL.
+```
+
 ## Quick Start
 
 ### 1. Install
 
-```bash
+```ruby
 # Gemfile
-gem 'debug-agent', github: 'topcheer/ruby-debug-agent'
+gem 'debug-agent'
 ```
 
 Or install directly:
 
 ```bash
-gem install debug-agent --source https://github.com/topcheer/ruby-debug-agent
+gem install debug-agent
 ```
 
 ### 2. Integrate (Sinatra)
@@ -48,6 +71,16 @@ class MyApp < Sinatra::Base
   register DebugAgent::Middleware
 end
 ```
+
+Or with Rails / any Rack app:
+
+```ruby
+# config/application.rb (Rails)
+config.middleware.use DebugAgent::RackMiddleware
+```
+
+`DebugAgent::RackMiddleware` is plain Rack middleware: `use DebugAgent::RackMiddleware` in a
+Rackup file or `config.middleware.use` in Rails mounts the UI and API at `/agent`.
 
 ### 3. Configure LLM
 
