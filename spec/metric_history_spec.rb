@@ -497,7 +497,12 @@ RSpec.describe 'flight recorder (metric history and trends)' do
       expect(after.active_requests - before.active_requests).to eq(1)
       expect(after.heap_used_bytes).to be_a(Float)
       expect(after.gc_count).to be_a(Float)
-      expect(after.gc_pause_ms_total).to be_a(Float)
+      # GC.stat[:time] exists from Ruby 3.1; on 3.0 the pause series is reported unavailable (nil).
+      if GC.stat.key?(:time)
+        expect(after.gc_pause_ms_total).to be_a(Float)
+      else
+        expect(after.gc_pause_ms_total).to be_nil
+      end
       expect(after.thread_count).to be >= 1.0
       expect(after.heap_live_slots).to be_a(Float)
       expect(after.cpu_percent).to be >= 0
