@@ -15,7 +15,18 @@ RSpec.describe DebugAgent::Config do
         expect(config.max_body_bytes).to eq(1_048_576)
         expect(config.rate_limit_per_minute).to eq(60)
         expect(config.allow_mutating_tools).to be(false)
+        expect(config.metrics_interval_seconds).to eq(10)
       end
+    end
+
+    it 'reads the flight-recorder interval (0 disables; the recorder normalises the rest)' do
+      with_env({}) { expect(described_class.from_env.metrics_interval_seconds).to eq(10) }
+      with_env('DEBUG_AGENT_METRICS_INTERVAL_SECONDS' => '0') { expect(described_class.from_env.metrics_interval_seconds).to eq(0) }
+      with_env('DEBUG_AGENT_METRICS_INTERVAL_SECONDS' => ' 7 ') { expect(described_class.from_env.metrics_interval_seconds).to eq(7) }
+      with_env('DEBUG_AGENT_METRICS_INTERVAL_SECONDS' => '3600') { expect(described_class.from_env.metrics_interval_seconds).to eq(3600) }
+      with_env('DEBUG_AGENT_METRICS_INTERVAL_SECONDS' => '5000') { expect(described_class.from_env.metrics_interval_seconds).to eq(5000) }
+      with_env('DEBUG_AGENT_METRICS_INTERVAL_SECONDS' => 'abc') { expect(described_class.from_env.metrics_interval_seconds).to eq(10) }
+      with_env('DEBUG_AGENT_METRICS_INTERVAL_SECONDS' => '-1') { expect(described_class.from_env.metrics_interval_seconds).to eq(10) }
     end
 
     it 'reads the mutating-tools opt-in from the environment (default false)' do
@@ -77,6 +88,7 @@ RSpec.describe DebugAgent::Config do
       expect(config.max_body_bytes).to eq(1_048_576)
       expect(config.rate_limit_per_minute).to eq(60)
       expect(config.allow_mutating_tools).to eq(false)
+      expect(config.metrics_interval_seconds).to eq(10)
       expect(described_class.new.enabled).to be(true)
     end
 

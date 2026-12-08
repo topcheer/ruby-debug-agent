@@ -29,6 +29,7 @@ RSpec.describe 'registry smoke test (every offered tool with {} arguments)' do
   # Plain messages a tool may return when it needs input or a dependency.
   ALLOWED_ERROR_PATTERNS = [
     / is required\z/, / are required\z/,
+    /\Ametric history is disabled: DEBUG_AGENT_METRICS_INTERVAL_SECONDS=0\z/,
     /not loaded/i, /not installed/i, /not available/i,
     /\ANo .* (registered|available)/i, /\ANeed at least \d+ snapshots/i,
     /\ANo addresses found for /

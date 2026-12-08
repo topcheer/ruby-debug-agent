@@ -1,12 +1,12 @@
 # Ruby Debug Agent
 
 [![Gem Version](https://img.shields.io/badge/gem-debug--agent-red)](https://github.com/topcheer/ruby-debug-agent)
-![Tools](https://img.shields.io/badge/tools-102-blue)
-![Inspectors](https://img.shields.io/badge/inspectors-38-green)
+![Tools](https://img.shields.io/badge/tools-104-blue)
+![Inspectors](https://img.shields.io/badge/inspectors-39-green)
 ![Ruby](https://img.shields.io/badge/Ruby-2.7%2B-CC342D)
 ![Gem](https://img.shields.io/badge/gem-debug--agent-red)
 
-An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, resource limits, and more — **102 diagnostic tools across 38 inspectors**.
+An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, resource limits, and more — **104 diagnostic tools across 39 inspectors**.
 
 ## Version Support
 
@@ -36,7 +36,7 @@ Steps:
 2. Add the latest release from RubyGems to the Gemfile: gem 'debug-agent' (then bundle install).
 3. Mount the agent at /agent with the Rack middleware DebugAgent::RackMiddleware: Rails config.middleware.use DebugAgent::RackMiddleware in config/application.rb; Sinatra either use DebugAgent::RackMiddleware or register DebugAgent::Middleware; any Rack app use DebugAgent::RackMiddleware.
 4. Recommended: wrap request handling with finish = DebugAgent.begin_request(request.request_method, request.path, client_ip) and call finish(status) when the response finishes so in-flight and slow requests are visible.
-5. Document the environment variables without values: LLM_API_KEY (required), LLM_BASE_URL and LLM_MODEL (optional), DEBUG_AGENT_API_KEY for reachable environments.
+5. Document the environment variables without values: LLM_API_KEY (required), LLM_BASE_URL and LLM_MODEL (optional), DEBUG_AGENT_METRICS_INTERVAL_SECONDS (optional, flight-recorder sampling cadence, 0 disables it), DEBUG_AGENT_API_KEY for reachable environments.
 Constraints:
 - Configuration comes from environment variables only. Never hard-code keys and never commit secrets.
 - Do not change application behaviour, existing routes or middleware order beyond mounting the agent.
@@ -128,10 +128,10 @@ http://localhost:4567/agent     # Sinatra default port (Rails: 3000, rackup: 929
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **102 diagnostic tools** across **38 inspectors** (98 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **104 diagnostic tools** across **39 inspectors** (100 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (102)
+## Inspectors & Tools (104)
 
 ### GC Inspector
 | Tool | Description |
@@ -194,6 +194,10 @@ finish = DebugAgent.begin_request(request.request_method, request.path, client_i
 # ... handle the request ...
 finish.call(status) # status = the response code you are about to write; a second call is a no-op
 ```
+
+Every recorded request also advances cumulative counters (requests, total duration, 4xx, 5xx) and
+every in-flight request is counted; the flight recorder below turns them into `request_rate`,
+`request_latency_ms`, `response_4xx_rate`, `response_5xx_rate` and `active_requests`.
 
 ### System Inspector
 | Tool | Description |
@@ -281,6 +285,55 @@ reports `available: false` with a reason elsewhere; a missing file leaves its fi
 |------|-------------|
 | `get_registered_metrics` | List all registered Prometheus metrics |
 | `get_metric_value` | Get current value of a specific metric by name |
+
+### Metric History Inspector (flight recorder)
+
+The agent samples its own process every `DEBUG_AGENT_METRICS_INTERVAL_SECONDS`
+(default 10 s) and keeps the last 720 samples (2 hours at the default), so the
+model can answer "is it growing", "when did it start" and "is it getting worse"
+instead of only "how is it right now". Sampling only observes: one Ruby thread
+that never keeps the process alive, a fixed-size buffer, and a sample whose
+collector raises is dropped. It never spawns a process (`ps`, ...) on a timer;
+whatever is not cheaply readable is `null`.
+
+| Tool | Description |
+|------|-------------|
+| `get_metric_trends` | Trends of every sampled metric over a window (`last_minutes`, default 10): current, min, max, average, change percent and `rising` / `falling` / `flat` (10% threshold), most changed first, plus `unavailable_metrics`. Start here |
+| `get_metric_history` | Time series of one metric over a window (`metric`, `last_minutes`, `max_points` up to 300): points oldest first, averaged into buckets when there are more than `max_points`, with a summary and trend |
+
+| Metric | Kind | Unit | Meaning on Ruby |
+|--------|------|------|-----------------|
+| `rss_bytes` | gauge | bytes | Current resident set size from `/proc/self/statm` (Linux); peak resident set size via getrusage `ru_maxrss` (Fiddle) on macOS; `null` elsewhere (never a `ps` on a timer) |
+| `heap_used_bytes` | gauge | bytes | `ObjectSpace.memsize_of_all`: bytes in use by Ruby objects |
+| `cpu_percent` | per interval | percent of one core | `Process.times` (user+system) delta over the interval; 100 = one full core, can exceed 100 |
+| `thread_count` | gauge | count | `Thread.list.size`: Ruby threads, the runtime's equivalent of OS threads |
+| `open_fds` | gauge | count | `/proc/self/fd` on Linux, `/dev/fd` on macOS; `null` elsewhere |
+| `active_requests` | gauge | count | Requests in flight (only those wrapped with `DebugAgent.begin_request`) |
+| `request_rate`, `request_latency_ms` | per interval | 1/s, ms | Requests recorded by the tracker per second, and their average duration (`null` when none completed) |
+| `response_4xx_rate`, `response_5xx_rate` | per interval | 1/s | 4xx / 5xx responses recorded by the tracker per second |
+| `error_rate` | per interval | 1/s | Errors captured by `DebugAgent.record_error` per second (not 5xx responses) |
+| `gc_pause_ms` | per interval | ms | Total GC time in the interval (`GC.stat[:time]`; MRI reports total GC time, not only stop-the-world pauses) |
+| `gc_count` | gauge | count | GC cycles completed since the agent was mounted (`GC.count`, cumulative) |
+| `heap_live_slots` | gauge | count | Ruby-specific: live slots on the Ruby heap (`GC.stat[:heap_live_slots]`) |
+| `runnable_threads` | gauge | count | Ruby-specific: Ruby threads in runnable state (holding or waiting for the GVL) |
+
+Gauges are measured at the sample time; `per interval` values describe the
+interval that ended at the sample and are derived from cumulative counters
+(requests, duration, 4xx/5xx, captured errors), so rates do not depend on the
+ring buffers' capacity. The first sample has no interval value. **Trend rule:**
+the mean of the first third of the window is compared with the mean of the last
+third; `>= 10%` is `rising`, `<= -10%` is `falling`, otherwise `flat`; a metric
+that leaves zero is `rising` with `change_percent: null` ("was zero at the start
+of the window"); no value is `unknown`. Both tools add notes when they apply:
+`only N sample(s) in the window` (fewer than three), `history covers only N s
+since the agent was mounted` (the oldest retained sample is younger than 120 s:
+start-up effects dominate), and for `get_metric_history` `no value in the
+window: ...`. A metric the platform cannot provide is reported as `null` and
+listed under `unavailable_metrics`. `DEBUG_AGENT_METRICS_INTERVAL_SECONDS=0`
+turns the recorder off (both tools then answer with a `disabled` message); the
+recorder starts when the agent is mounted (first sample immediately, the first
+start wins) and lazily with the environment interval when a tool is called
+without an engine.
 
 ### ActiveRecord Stats Inspector
 | Tool | Description |
@@ -377,7 +430,7 @@ reports `available: false` with a reason elsewhere; a missing file leaves its fi
 |------|-------------|
 | `get_error_patterns` | Group captured errors by exception class to identify recurring patterns |
 | `get_error_stats` | Get error statistics: total errors, rate per minute, and top error types |
-| `get_recent_errors` | Get recent unhandled exceptions captured by the agent (ring buffer, max 50). Each entry: timestamp, class, message, backtrace |
+| `get_recent_errors` | Get recent unhandled exceptions captured by the agent (ring buffer, max 50). Each entry: timestamp, class, message, backtrace. Every captured error also advances the cumulative counter behind the flight recorder's `error_rate` |
 
 ### Health Inspector
 | Tool | Description |
@@ -441,6 +494,7 @@ end
 | `DEBUG_AGENT_MAX_BODY_BYTES` | `1048576` | Request body limit for POST endpoints (413 beyond) |
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `force_gc`, `set_log_level`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
+| `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history, any other value outside 1..3600 falls back to `10` |
 
 ### Troubleshooting is read-only by default
 

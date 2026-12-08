@@ -5,6 +5,11 @@ module DebugAgent
   MAX_REQUESTS = 500
   @request_buffer = []
   @buffer_lock = Mutex.new
+  # Cumulative counters behind the flight recorder (request_rate,
+  # request_latency_ms, response_4xx_rate, response_5xx_rate); unlike the
+  # ring buffer above they never drop entries.
+  @http_totals = { count: 0, duration_ms: 0.0, status_5xx: 0, status_4xx: 0 }
+  @http_totals_lock = Mutex.new
 
   # Requests in flight between DebugAgent.begin_request and the end callback
   # it returns (see HttpRequestTracker.begin_request).
@@ -28,6 +33,33 @@ module DebugAgent
           client: client
         }
         buffer.shift if buffer.size > MAX_REQUESTS
+      end
+
+      DebugAgent.instance_variable_get(:@http_totals_lock).synchronize do
+        totals = DebugAgent.instance_variable_get(:@http_totals)
+        totals[:count] += 1
+        totals[:duration_ms] += duration_ms.to_f
+        code = status.to_i
+        if code >= 500
+          totals[:status_5xx] += 1
+        elsif code >= 400
+          totals[:status_4xx] += 1
+        end
+      end
+    end
+
+    # Snapshot of the cumulative request counters since the process started:
+    # count, duration_ms, status_5xx, status_4xx (feeds the flight recorder).
+    def self.totals
+      DebugAgent.instance_variable_get(:@http_totals_lock).synchronize do
+        DebugAgent.instance_variable_get(:@http_totals).dup
+      end
+    end
+
+    # Number of requests currently in flight (feeds the flight recorder).
+    def self.active_count
+      DebugAgent.instance_variable_get(:@active_lock).synchronize do
+        DebugAgent.instance_variable_get(:@active_requests).size
       end
     end
 

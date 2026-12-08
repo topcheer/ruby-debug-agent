@@ -51,13 +51,17 @@ module DebugAgent
   #                          set_log_level, clear_cache, non-GET/HEAD/OPTIONS
   #                          test_endpoint requests) are offered and run.
   #                          false (default) → hidden from the LLM and refused.
+  #   metrics_interval_seconds  cadence of the flight recorder that feeds
+  #                          get_metric_history / get_metric_trends (default
+  #                          10; 720 samples are kept, 2 hours at the default).
+  #                          0 disables sampling; the tools then say so.
   #
   # Every field is optional: a nil value falls back to DEFAULTS.
   Config = Struct.new(
     :enabled, :base_path, :llm,
     :api_key, :cors_origin, :max_sessions, :session_ttl_seconds,
     :max_history_messages, :max_body_bytes, :rate_limit_per_minute,
-    :allow_mutating_tools,
+    :allow_mutating_tools, :metrics_interval_seconds,
     keyword_init: true
   ) do
     def self.from_env
@@ -72,6 +76,7 @@ module DebugAgent
         max_body_bytes: env_int('DEBUG_AGENT_MAX_BODY_BYTES', 1_048_576),
         rate_limit_per_minute: env_int('DEBUG_AGENT_RATE_LIMIT', 60),
         allow_mutating_tools: env_bool('DEBUG_AGENT_ALLOW_MUTATING_TOOLS', false),
+        metrics_interval_seconds: env_int('DEBUG_AGENT_METRICS_INTERVAL_SECONDS', 10),
         llm: LLMConfig.new.defaults!
       )
     end
@@ -137,6 +142,7 @@ module DebugAgent
     max_history_messages: 100,
     max_body_bytes: 1_048_576,
     rate_limit_per_minute: 60,
-    allow_mutating_tools: false
+    allow_mutating_tools: false,
+    metrics_interval_seconds: 10
   }.freeze
 end

@@ -5,12 +5,21 @@ module DebugAgent
   MAX_ERRORS = 50
   @error_buffer = []
   @error_buffer_lock = Mutex.new
+  # Feeds the flight recorder's error_rate; unlike the ring buffer above it
+  # never drops entries.
+  @error_count_total = 0
 
   class << self
     attr_reader :error_buffer
 
+    # Errors captured by record_error since the process started (cumulative).
+    def error_count_total
+      @error_buffer_lock.synchronize { @error_count_total }
+    end
+
     def record_error(error, context = {})
       @error_buffer_lock.synchronize do
+        @error_count_total += 1
         @error_buffer << {
           timestamp: Time.now.iso8601,
           class: error.class.name,

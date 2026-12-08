@@ -36,6 +36,8 @@ module DebugAgent
       @config = config || Config.from_env
       DebugAgent.set_allow_mutating_tools(@config.allow_mutating_tools)
       DebugAgent.warn_if_unauthenticated(@config)
+      # Flight recorder: one sampler per process, first start wins (0 disables).
+      MetricHistory.start(@config.respond_to?(:metrics_interval_seconds) ? @config.metrics_interval_seconds : nil)
       @llm = LLMClient.new(@config.llm)
       @tools = REGISTRY
 
