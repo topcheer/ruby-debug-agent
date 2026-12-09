@@ -1,5 +1,6 @@
 require_relative 'debug_agent/version'
 require_relative 'debug_agent/config'
+require_relative 'debug_agent/runtime_switch'
 require_relative 'debug_agent/tool_registry'
 require_relative 'debug_agent/llm_client'
 require_relative 'debug_agent/chat_session'

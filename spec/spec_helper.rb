@@ -156,6 +156,7 @@ module HardeningSpecHelpers
     DEBUG_AGENT_MAX_SESSIONS DEBUG_AGENT_SESSION_TTL_SECONDS DEBUG_AGENT_MAX_HISTORY
     DEBUG_AGENT_MAX_BODY_BYTES DEBUG_AGENT_RATE_LIMIT DEBUG_AGENT_ALLOW_MUTATING_TOOLS
     DEBUG_AGENT_METRICS_INTERVAL_SECONDS
+    DEBUG_AGENT_RUNTIME_TOGGLE DEBUG_AGENT_ENABLED_FILE
     LLM_BASE_URL LLM_API_KEY OPENAI_API_KEY LLM_MODEL
   ].freeze
 
@@ -187,11 +188,14 @@ RSpec.configure do |config|
   config.disable_monkey_patching!
   config.order = :random
 
-  # The mutating-tools flag is process-global (it gates the global registry),
-  # so an opt-in example must not leak into whichever example runs next.
+  # The mutating-tools flag and the runtime switch are process-global (one
+  # gates the global registry, the other every agent entry point), so an
+  # opt-in example must not leak into whichever example runs next; the switch
+  # reset also stops a switch-file poller an example may have started.
   config.around(:each) do |example|
     example.run
   ensure
     DebugAgent.set_allow_mutating_tools(false)
+    DebugAgent::RuntimeSwitch.reset(false)
   end
 end

@@ -55,6 +55,16 @@ module DebugAgent
   #                          get_metric_history / get_metric_trends (default
   #                          10; 720 samples are kept, 2 hours at the default).
   #                          0 disables sampling; the tools then say so.
+  #   runtime_toggle         true → the agent has a process-wide on/off gate that
+  #                          can be switched while the process runs, through
+  #                          DebugAgent.set_enabled / enabled? and a switch
+  #                          file (enabled_file). false (default) → the gate is
+  #                          always open and the programmatic switch is a no-op.
+  #                          DEBUG_AGENT_ENABLED=false stays a hard-off either way.
+  #   enabled_file           Path of the switch file (read only with the opt-in):
+  #                          polled once a second, content true/false, 1/0,
+  #                          yes/no, on/off, enabled/disabled. It decides the
+  #                          initial state; empty (default) = no file polling.
   #
   # Every field is optional: a nil value falls back to DEFAULTS.
   Config = Struct.new(
@@ -62,6 +72,7 @@ module DebugAgent
     :api_key, :cors_origin, :max_sessions, :session_ttl_seconds,
     :max_history_messages, :max_body_bytes, :rate_limit_per_minute,
     :allow_mutating_tools, :metrics_interval_seconds,
+    :runtime_toggle, :enabled_file,
     keyword_init: true
   ) do
     def self.from_env
@@ -77,6 +88,8 @@ module DebugAgent
         rate_limit_per_minute: env_int('DEBUG_AGENT_RATE_LIMIT', 60),
         allow_mutating_tools: env_bool('DEBUG_AGENT_ALLOW_MUTATING_TOOLS', false),
         metrics_interval_seconds: env_int('DEBUG_AGENT_METRICS_INTERVAL_SECONDS', 10),
+        runtime_toggle: env_bool('DEBUG_AGENT_RUNTIME_TOGGLE', false),
+        enabled_file: ENV.fetch('DEBUG_AGENT_ENABLED_FILE', '').to_s.strip,
         llm: LLMConfig.new.defaults!
       )
     end
@@ -143,6 +156,8 @@ module DebugAgent
     max_body_bytes: 1_048_576,
     rate_limit_per_minute: 60,
     allow_mutating_tools: false,
-    metrics_interval_seconds: 10
+    metrics_interval_seconds: 10,
+    runtime_toggle: false,
+    enabled_file: ''
   }.freeze
 end

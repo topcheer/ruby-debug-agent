@@ -16,6 +16,21 @@ RSpec.describe DebugAgent::Config do
         expect(config.rate_limit_per_minute).to eq(60)
         expect(config.allow_mutating_tools).to be(false)
         expect(config.metrics_interval_seconds).to eq(10)
+        expect([config.runtime_toggle, config.enabled_file]).to eq([false, ''])
+      end
+    end
+
+    it 'reads the runtime-switch opt-in and the switch file (both off by default)' do
+      with_env({}) { expect(described_class.from_env.runtime_toggle).to be(false) }
+      %w[true 1 t TRUE].each do |value|
+        with_env('DEBUG_AGENT_RUNTIME_TOGGLE' => value) { expect(described_class.from_env.runtime_toggle).to be(true) }
+      end
+      %w[false 0 f maybe].each do |value|
+        with_env('DEBUG_AGENT_RUNTIME_TOGGLE' => value) { expect(described_class.from_env.runtime_toggle).to be(false) }
+      end
+      with_env({}) { expect(described_class.from_env.enabled_file).to eq('') }
+      with_env('DEBUG_AGENT_ENABLED_FILE' => '/etc/myapp/debug-agent.enabled') do
+        expect(described_class.from_env.enabled_file).to eq('/etc/myapp/debug-agent.enabled')
       end
     end
 

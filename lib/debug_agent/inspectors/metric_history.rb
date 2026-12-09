@@ -1,5 +1,6 @@
 require 'thread'
 require 'etc'
+require_relative '../runtime_switch'
 
 begin
   require 'objspace'
@@ -278,10 +279,14 @@ module DebugAgent
         start(Config.env_int(INTERVAL_ENV, DEFAULT_INTERVAL))
       end
 
-      # Takes one sample. A collector that raises has its sample dropped: the
-      # recorder must never change how the host application fails. Returns
-      # whether a sample was recorded.
+      # Takes one sample. While the runtime gate is closed (DebugAgent.enabled?
+      # is false) no sample is taken: the history is kept, not extended. A
+      # collector that raises has its sample dropped: the recorder must never
+      # change how the host application fails. Returns whether a sample was
+      # recorded.
       def sample_once
+        return false unless DebugAgent.enabled?
+
         record(@collector.call)
         true
       rescue Exception # rubocop:disable Lint/RescueException

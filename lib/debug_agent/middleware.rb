@@ -69,6 +69,7 @@ module DebugAgent
       @app = app
       @config = config || Config.from_env
       if @config.enabled
+        RuntimeSwitch.configure(@config)
         @engine = DebugEngine.new(@config)
         @limiter = RateLimiter.new(@config.rate_limit_per_minute)
       else
@@ -96,6 +97,7 @@ module DebugAgent
         return lambda { |env| MiddlewareCore.pass_through(env, app) }
       end
 
+      RuntimeSwitch.configure(config_obj)
       engine = DebugEngine.new(config_obj)
       limiter = RateLimiter.new(config_obj.rate_limit_per_minute)
       DebugAgent.app = app
@@ -156,6 +158,10 @@ module DebugAgent
     end
 
     # Hardening, all controlled through Config (see config.rb):
+    #   - runtime toggle   → DebugAgent.set_enabled / the switch file close the
+    #     gate while the process runs; closed = every agent route is passed
+    #     through as if not mounted (the first check, before CORS and auth), and
+    #     the flight recorder pauses.
     #   - enabled=false → the agent is not mounted (pass-through / 404).
     #   - api_key set   → UI and /api/* require the key (Bearer / X-API-Key /
     #     ?api_key=); otherwise 401. With a key set, CORS is same-origin only
@@ -166,6 +172,10 @@ module DebugAgent
       base = config.base_path.to_s.sub(%r{/+\z}, '')
       path = env['PATH_INFO'].to_s
       method = env['REQUEST_METHOD'].to_s.upcase
+      # The runtime gate comes first: a closed agent looks exactly like one that
+      # is not mounted (no CORS headers, no auth challenge, nothing consumed).
+      return pass_through(env, app) unless DebugAgent.enabled?
+
       return pass_through(env, app) unless agent_path?(path, base)
 
       headers = cors_headers(config)

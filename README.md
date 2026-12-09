@@ -485,6 +485,8 @@ end
 | `LLM_MAX_TOOL_ROUNDS` | `25` | Max tool-calling rounds |
 | `LLM_CONTEXT_WINDOW_TOKENS` | `100000` | Context window size |
 | `DEBUG_AGENT_ENABLED` | `true` | Set `false` to disable the agent: every `/agent` route is passed through to the app as if not mounted |
+| `DEBUG_AGENT_RUNTIME_TOGGLE` | `false` | Opt in to switching the agent on and off while it runs (`DebugAgent.set_enabled`, or a switch file); while switched off every `/agent` route is passed through to the app as if not mounted and the flight recorder pauses |
+| `DEBUG_AGENT_ENABLED_FILE` | *(empty)* | With the toggle on: a file polled once a second whose content (`true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, `enabled`/`disabled`) is the agent's on/off state |
 | `DEBUG_AGENT_BASE_PATH` | `/agent` | Mount path |
 | `DEBUG_AGENT_API_KEY` | *(empty = no auth)* | When set, the UI and all `/agent/api/*` require this key |
 | `DEBUG_AGENT_CORS_ORIGIN` | `*` | `Access-Control-Allow-Origin`; with an API key set, `*` means same-origin only |
@@ -523,6 +525,45 @@ available by default. After upgrading they are hidden from the model and refused
 with a `disabled` error; calls with `POST`/`PUT`/`PATCH`/`DELETE` through the
 endpoint-testing tools are refused in the same way. Set
 `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true` to restore the previous behaviour.
+
+### Switching the agent on and off at runtime
+
+`DEBUG_AGENT_ENABLED` is read once, at start-up. To switch a running process, opt in explicitly:
+
+```bash
+export DEBUG_AGENT_RUNTIME_TOGGLE=true
+export DEBUG_AGENT_ENABLED_FILE=/etc/myapp/debug-agent.enabled   # optional
+```
+
+With the opt-in the agent has a process-wide on/off gate with two sources:
+
+- **Switch file** - polled once a second. Content is `true`/`false` (also `1`/`0`,
+  `yes`/`no`, `on`/`off`, `enabled`/`disabled`); a missing or unparsable file keeps the
+  last state. The file also decides the initial state, so create it with `false` before
+  starting to start switched off. In a container, mount it from a ConfigMap or run
+  `kubectl exec <pod> -- sh -c 'echo false > /etc/myapp/debug-agent.enabled'`.
+- **From the application** - `DebugAgent.set_enabled(false)` / `DebugAgent.enabled?`.
+  `set_enabled` returns whether it had an effect; the result stays until the file content
+  changes. Use it to wire the switch to your own admin UI or config centre - authentication
+  is then the host's job.
+
+While the agent is switched off every `/agent` route is passed through to your app as
+if the agent were not mounted, so the app answers with its own 404 - before CORS, auth and
+rate limiting, so nothing of the agent is visible - and the flight recorder pauses (its
+history is kept for when the agent is switched back on). A request that already passed the
+gate, such as a streaming answer, finishes. Sessions, history and the ring buffers are kept.
+This applies to every way of mounting the agent: `DebugAgent::RackMiddleware` (Rails,
+Rackup, Sinatra `use`) and `register DebugAgent::Middleware`.
+
+The gate is per process. `DebugAgent.set_enabled` switches the process that calls it,
+which on a multi-process server (Puma or Unicorn with several workers) is one worker -
+use the switch file to reach all of them: every worker polls it for itself, including
+workers forked after the agent was mounted.
+
+`DEBUG_AGENT_ENABLED=false` stays a hard-off: nothing is created and `DebugAgent.set_enabled(true)`
+returns `false`. Without `DEBUG_AGENT_RUNTIME_TOGGLE` the switch is inert as well
+(`set_enabled` returns `false` and changes nothing). There is deliberately no HTTP endpoint
+for the switch: a switched-off agent must offer nothing to probe.
 
 ### Security in production
 
