@@ -116,10 +116,18 @@ module DebugAgent
 
     if app && app.respond_to?(:middleware)
       app.middleware.each do |middleware_entry|
-        middleware_class = middleware_entry.shift if middleware_entry.is_a?(Array)
+        if middleware_entry.is_a?(Array)
+          middleware_class = middleware_entry.first
+          args = middleware_entry.drop(1)
+        elsif middleware_entry.respond_to?(:klass)
+          middleware_class = middleware_entry.klass
+          args = middleware_entry.respond_to?(:args) ? middleware_entry.args : []
+        else
+          middleware_class = middleware_entry
+          args = []
+        end
         next unless middleware_class.to_s.include?('Cors')
 
-        args = middleware_entry || []
         cors_rules << { middleware: middleware_class.to_s, args: args.inspect }
       end
     end

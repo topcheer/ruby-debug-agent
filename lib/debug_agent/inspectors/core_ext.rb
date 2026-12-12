@@ -40,39 +40,20 @@ module DebugAgent
 
   register_tool('get_signal_handlers',
                 'List registered signal handlers (Signal.trap) and default handlers') do
-    handlers = []
+    unsupported_reason = 'Inspecting signal handlers without modifying them is not supported ' \
+                         "on Ruby #{RUBY_VERSION} (#{RUBY_ENGINE}): Signal.trap requires a handler argument or block."
 
-    Signal.list.each do |name, number|
-      begin
-        current = Signal.trap(name)
-      rescue => e
-        current = "<error: #{e.message}>"
-      end
-
-      handlers << {
+    handlers = Signal.list.map do |name, number|
+      {
         signal: name,
         number: number,
-        handler:
-          case current
-          when 'DEFAULT' then 'DEFAULT (system default)'
-          when 'IGNORE'  then 'IGNORE (ignored)'
-          when 'EXIT'    then 'EXIT (terminate process)'
-          when 'SYSTEM_DEFAULT' then 'SYSTEM_DEFAULT'
-          when String then current
-          when Proc
-            begin
-              src = current.source_location
-              src ? "Proc at #{src.join(':')}" : 'Proc (unknown source)'
-            rescue
-              'Proc'
-            end
-          else
-            current.inspect
-          end
+        handler: 'unsupported (Ruby does not expose a read-only signal handler query)'
       }
     end
 
     {
+      supported: false,
+      message: unsupported_reason,
       total_signals: handlers.size,
       signals: handlers.sort_by { |h| h[:number] }
     }

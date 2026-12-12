@@ -41,11 +41,21 @@ module DebugAgent
 
     def ar_migration_data
       begin
-        sm = ::ActiveRecord::SchemaMigration
-        current = ::ActiveRecord::Migrator.current_version rescue sm.all_versions.map(&:to_i).max || 0
+        query_migrations = lambda do
+          sm = ::ActiveRecord::SchemaMigration
+          current = ::ActiveRecord::Migrator.current_version rescue sm.all_versions.map(&:to_i).max || 0
 
-        # Get applied migrations
-        applied = sm.all_versions.map(&:to_i).sort
+          # Get applied migrations
+          applied = sm.all_versions.map(&:to_i).sort
+          [current, applied]
+        end
+
+        current, applied =
+          if defined?(::ActiveRecord::Base) && ::ActiveRecord::Base.respond_to?(:connection_pool)
+            ::ActiveRecord::Base.connection_pool.with_connection { query_migrations.call }
+          else
+            query_migrations.call
+          end
 
         # Get pending from migration files
         pending = []

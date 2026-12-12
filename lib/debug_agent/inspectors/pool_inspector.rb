@@ -27,6 +27,19 @@ module DebugAgent
   class << self
     private
 
+    def sanitize_pool_value(val)
+      case val
+      when Float
+        val.finite? ? val : nil
+      when Hash
+        val.transform_values { |v| sanitize_pool_value(v) }
+      when Array
+        val.map { |v| sanitize_pool_value(v) }
+      else
+        val
+      end
+    end
+
     def ar_pool_stats
       return nil unless defined?(::ActiveRecord::Base)
 
@@ -36,11 +49,11 @@ module DebugAgent
 
         # ActiveRecord::ConnectionPool#stats (Rails 5+)
         if pool.respond_to?(:stats)
-          stats = pool.stats
+          stats = sanitize_pool_value(pool.stats)
         end
 
         result = {
-          size: pool.respond_to?(:size) ? pool.size : nil,
+          size: pool.respond_to?(:size) ? sanitize_pool_value(pool.size) : nil,
           class: pool.class.name,
           stats: stats
         }
@@ -113,8 +126,8 @@ module DebugAgent
       # ActiveRecord ConnectionPool
       if pool.respond_to?(:stats) || pool.respond_to?(:size)
         stats = {}
-        stats[:size] = pool.size if pool.respond_to?(:size)
-        stats[:stats] = pool.stats if pool.respond_to?(:stats)
+        stats[:size] = sanitize_pool_value(pool.size) if pool.respond_to?(:size)
+        stats[:stats] = sanitize_pool_value(pool.stats) if pool.respond_to?(:stats)
 
         if pool.instance_variable_defined?(:@connections)
           conns = pool.instance_variable_get(:@connections)
@@ -139,7 +152,7 @@ module DebugAgent
       %i[size available busy idle dead count total active checkout checkin].each do |m|
         if pool.respond_to?(m)
           begin
-            val = pool.public_send(m)
+            val = sanitize_pool_value(pool.public_send(m))
             info[m] = val unless val.nil?
           rescue
             nil
@@ -278,9 +291,9 @@ module DebugAgent
       # ActiveRecord connection pool metrics
       if pool.respond_to?(:stats)
         begin
-          raw = pool.stats
+          raw = sanitize_pool_value(pool.stats)
           stats[:raw_stats] = raw
-          stats[:size] = raw[:size] if raw.is_a?(Hash) && raw[:size]
+          stats[:size] = raw[:size] if raw.is_a?(Hash) && raw.key?(:size)
           stats[:busy] = raw[:busy] if raw.is_a?(Hash) && raw[:busy]
           stats[:dead] = raw[:dead] if raw.is_a?(Hash) && raw[:dead]
           stats[:idle] = raw[:idle] if raw.is_a?(Hash) && raw[:idle]
@@ -291,7 +304,7 @@ module DebugAgent
       end
 
       # Size info
-      stats[:pool_size] = pool.size if pool.respond_to?(:size)
+      stats[:pool_size] = sanitize_pool_value(pool.size) if pool.respond_to?(:size)
 
       # Count threads waiting (approximate: scan for threads blocked on connection checkout)
       waiting_threads = Thread.list.select do |t|

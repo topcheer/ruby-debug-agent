@@ -115,13 +115,19 @@ module DebugAgent
       n_plus_suspects: n_plus_suspects
     }
 
-    # Best-effort: include query cache info if available.
-    if ::ActiveRecord::Base.connection.respond_to?(:query_cache)
-      begin
-        result[:query_cache_enabled] = ::ActiveRecord::Base.connection.query_cache_enabled
-      rescue
-        nil
+    # Best-effort: include query cache info without leaking a pooled connection.
+    begin
+      read_query_cache = lambda do |conn|
+        result[:query_cache_enabled] = conn.query_cache_enabled if conn.respond_to?(:query_cache)
       end
+
+      if ::ActiveRecord::Base.respond_to?(:connection_pool)
+        ::ActiveRecord::Base.connection_pool.with_connection(&read_query_cache)
+      else
+        read_query_cache.call(::ActiveRecord::Base.connection)
+      end
+    rescue
+      nil
     end
 
     result

@@ -38,45 +38,60 @@ module DebugAgent
     end
 
     models = ::ActiveRecord::Base.descendants.map do |model|
-      columns =
-        begin
-          if model.table_exists?
-            model.columns.map do |col|
-              {
-                name: col.name,
-                type: col.sql_type_metadata&.type.to_s,
-                sql_type: col.sql_type_metadata&.sql_type.to_s,
-                null: col.null,
-                default: col.default,
-                primary: col.name == model.primary_key
-              }
+      inspect_model = lambda do
+        columns =
+          begin
+            if model.table_exists?
+              model.columns.map do |col|
+                {
+                  name: col.name,
+                  type: col.sql_type_metadata&.type.to_s,
+                  sql_type: col.sql_type_metadata&.sql_type.to_s,
+                  null: col.null,
+                  default: col.default,
+                  primary: col.name == model.primary_key
+                }
+              end
+            else
+              []
             end
-          else
-            []
+          rescue => e
+            [{ error: e.message }]
           end
-        rescue => e
-          [{ error: e.message }]
+
+        table_name = begin
+          model.table_name
+        rescue
+          nil
         end
 
-      table_name = begin
-        model.table_name
-      rescue
-        nil
+        table_exists = begin
+          model.table_exists?
+        rescue
+          false
+        end
+
+        {
+          class_name: model.name,
+          table_name: table_name,
+          table_exists: table_exists,
+          column_count: columns.size,
+          columns: columns
+        }
       end
 
-      table_exists = begin
-        model.table_exists?
-      rescue
-        false
-      end
+      pool =
+        if model.respond_to?(:connection_pool)
+          model.connection_pool
+        elsif ::ActiveRecord::Base.respond_to?(:connection_pool)
+          ::ActiveRecord::Base.connection_pool
+        end
 
-      {
-        class_name: model.name,
-        table_name: table_name,
-        table_exists: table_exists,
-        column_count: columns.size,
-        columns: columns
-      }
+      if pool && pool.respond_to?(:with_connection)
+        pool.with_connection { inspect_model.call }
+      else
+        inspect_model.call
+      end
     end
 
     {
@@ -94,31 +109,39 @@ module DebugAgent
       return { error: 'ActiveRecord is not loaded (ActiveRecord::Base not found)' }
     end
 
-    connection = ::ActiveRecord::Base.connection
-    tables = connection.tables
+    inspect_schema = lambda do |connection|
+      tables = connection.tables
 
-    schema = tables.map do |table|
-      columns =
-        begin
-          connection.columns(table).map do |col|
-            {
-              name: col.name,
-              type: col.sql_type_metadata&.type.to_s,
-              sql_type: col.sql_type_metadata&.sql_type.to_s,
-              null: col.null,
-              default: col.default
-            }
+      tables.map do |table|
+        columns =
+          begin
+            connection.columns(table).map do |col|
+              {
+                name: col.name,
+                type: col.sql_type_metadata&.type.to_s,
+                sql_type: col.sql_type_metadata&.sql_type.to_s,
+                null: col.null,
+                default: col.default
+              }
+            end
+          rescue => e
+            [{ error: e.message }]
           end
-        rescue => e
-          [{ error: e.message }]
-        end
 
-      {
-        table: table,
-        column_count: columns.size,
-        columns: columns
-      }
+        {
+          table: table,
+          column_count: columns.size,
+          columns: columns
+        }
+      end
     end
+
+    schema =
+      if ::ActiveRecord::Base.respond_to?(:connection_pool)
+        ::ActiveRecord::Base.connection_pool.with_connection(&inspect_schema)
+      else
+        inspect_schema.call(::ActiveRecord::Base.connection)
+      end
 
     {
       total_tables: schema.size,

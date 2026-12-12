@@ -87,7 +87,7 @@ module DebugAgent
       ca = counts_a[type] || 0
       cb = counts_b[type] || 0
       delta = cb - ca
-      growth_pct = ca > 0 ? (delta.to_f / ca * 100).round(2) : (delta > 0 ? Float::INFINITY : 0.0)
+      growth_pct = ca > 0 ? (delta.to_f / ca * 100).round(2) : (delta > 0 ? nil : 0.0)
 
       {
         type: type,

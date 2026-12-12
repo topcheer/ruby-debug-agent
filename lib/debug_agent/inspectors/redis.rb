@@ -28,6 +28,16 @@ module DebugAgent
     [name, client]
   end
 
+  # Yield a usable Redis connection, keeping ConnectionPool checkouts strictly
+  # scoped to the block so a connection is never used after it is returned.
+  def self.with_redis_connection(client)
+    if defined?(::ConnectionPool) && client.is_a?(::ConnectionPool)
+      client.with { |conn| yield conn }
+    else
+      yield client
+    end
+  end
+
   register_tool('get_redis_pool_stats',
                 'Get Redis connection pool stats: registered clients, pool size, ' \
                 'available/in-use connections, host, port, db') do |name: nil|
@@ -43,26 +53,11 @@ module DebugAgent
         info = {}
 
         # ConnectionPool vs bare Redis
-        pool = nil
-        redis_conn = nil
-
-        if defined?(::ConnectionPool) && client.is_a?(::ConnectionPool)
-          pool = client
-          client.with { |c| redis_conn = c }
-        else
-          redis_conn = client
-        end
+        pool = (defined?(::ConnectionPool) && client.is_a?(::ConnectionPool)) ? client : nil
 
         # Basic server connection details
         info[:client_name] = client_name
         info[:type] = pool ? 'connection_pool' : 'redis'
-
-        if redis_conn.respond_to?(:connection)
-          conn = redis_conn.connection rescue {}
-          info[:host] = conn[:host]
-          info[:port] = conn[:port]
-          info[:db]   = conn[:db]
-        end
 
         if pool
           # ConnectionPool does not expose live counters publicly; report
@@ -76,12 +71,21 @@ module DebugAgent
           info[:pool_in_use] = 0
         end
 
-        # Ping to confirm reachability
-        info[:connected] = begin
-          redis_conn.ping == 'PONG'
-        rescue => e
-          info[:ping_error] = e.message
-          false
+        DebugAgent.with_redis_connection(client) do |redis_conn|
+          if redis_conn.respond_to?(:connection)
+            conn = redis_conn.connection rescue {}
+            info[:host] = conn[:host]
+            info[:port] = conn[:port]
+            info[:db]   = conn[:db]
+          end
+
+          # Ping to confirm reachability
+          info[:connected] = begin
+            redis_conn.ping == 'PONG'
+          rescue => e
+            info[:ping_error] = e.message
+            false
+          end
         end
 
         info
@@ -103,14 +107,7 @@ module DebugAgent
     _name, client = DebugAgent.with_redis(name)
     return { error: 'No Redis clients registered. Call DebugAgent.register_redis_client(:name, client).' } unless client
 
-    redis_conn =
-      if defined?(::ConnectionPool) && client.is_a?(::ConnectionPool)
-        client.with { |c| c }
-      else
-        client
-      end
-
-    raw = redis_conn.info
+    raw = DebugAgent.with_redis_connection(client, &:info)
     sections = {}
 
     # Group known INFO keys into sections
@@ -155,19 +152,14 @@ module DebugAgent
     samples = samples.to_i
     samples = 10 if samples <= 0
 
-    redis_conn =
-      if defined?(::ConnectionPool) && client.is_a?(::ConnectionPool)
-        client.with { |c| c }
-      else
-        client
-      end
-
     latencies = []
-    samples.times do
-      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      redis_conn.ping
-      finish = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      latencies << ((finish - start) * 1000.0)
+    DebugAgent.with_redis_connection(client) do |redis_conn|
+      samples.times do
+        start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        redis_conn.ping
+        finish = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        latencies << ((finish - start) * 1000.0)
+      end
     end
 
     {
@@ -188,15 +180,10 @@ module DebugAgent
     _name, client = DebugAgent.with_redis(name)
     return { error: 'No Redis clients registered. Call DebugAgent.register_redis_client(:name, client).' } unless client
 
-    redis_conn =
-      if defined?(::ConnectionPool) && client.is_a?(::ConnectionPool)
-        client.with { |c| c }
-      else
-        client
-      end
+    db_size = DebugAgent.with_redis_connection(client, &:dbsize)
 
     {
-      db_size: redis_conn.dbsize,
+      db_size: db_size,
       client: _name
     }
   rescue => e
