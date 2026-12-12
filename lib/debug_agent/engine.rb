@@ -30,7 +30,7 @@ module DebugAgent
   end
 
   class DebugEngine
-    attr_reader :tools, :system_prompt
+    attr_reader :tools
 
     def initialize(config = nil)
       @config = config || Config.from_env
@@ -42,7 +42,7 @@ module DebugAgent
       @tools = REGISTRY
 
       @prompt_builder = SystemPromptBuilder.new(@tools)
-      @system_prompt = @prompt_builder.build
+      @prompt_builder.build
 
       @context_compressor = ContextCompressor.new(
         @llm, @config.llm.model, @config.llm.temperature, @config.llm.context_window_tokens
@@ -50,6 +50,10 @@ module DebugAgent
 
       @sessions = {}
       @mutex = Mutex.new
+    end
+
+    def system_prompt
+      @prompt_builder.build
     end
 
     def chat(message, session_id = 'default', callback = nil)
@@ -124,6 +128,8 @@ module DebugAgent
 
     def run_tool_loop(session, cb)
       max_rounds = @config.llm.max_tool_rounds
+      prompt = system_prompt
+      tool_schemas = @tools.all_schemas
 
       max_rounds.times do |round_num|
         # Context compression
@@ -135,8 +141,7 @@ module DebugAgent
           end
         end
 
-        messages = [{ 'role' => 'system', 'content' => @system_prompt }] + session.messages
-        tool_schemas = @tools.all_schemas
+        messages = [{ 'role' => 'system', 'content' => prompt }] + session.messages
 
         handler = EngineStreamHandler.new(cb)
         @llm.chat_stream_raw(messages, tool_schemas, 'auto', handler)
@@ -195,7 +200,7 @@ module DebugAgent
       end
 
       # Max rounds — force final summary
-      final_messages = [{ 'role' => 'system', 'content' => @system_prompt }] + session.messages
+      final_messages = [{ 'role' => 'system', 'content' => prompt }] + session.messages
       final_messages << {
         'role' => 'system',
         'content' => 'You have reached the maximum number of tool-calling rounds. ' \

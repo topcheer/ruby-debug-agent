@@ -110,27 +110,47 @@ module DebugAgent
   class SystemPromptBuilder
     def initialize(tool_registry = REGISTRY)
       @registry = tool_registry
+      @lock = Mutex.new
+      @cached_prompt = nil
+      @cached_key = nil
     end
 
     def build
-      categories = categorize_tools
+      @lock.synchronize do
+        key = registry_cache_key
+        return @cached_prompt if @cached_prompt && @cached_key == key
+
+        prompt = build_prompt
+        @cached_prompt = prompt
+        @cached_key = key
+        prompt
+      end
+    end
+
+    private
+
+    def registry_cache_key
+      if @registry.respond_to?(:cache_key)
+        @registry.cache_key
+      else
+        @registry.all_schemas.map { |schema| schema.dig('function', 'name') }
+      end
+    end
+
+    def build_prompt
+      categories = available_categories
 
       sb = +''
       sb << "You are an expert Ruby runtime debugging assistant.\n"
       sb << "You are running INSIDE the developer's Ruby application and have direct access\n"
       sb << "to its runtime state through diagnostic tools.\n\n"
       sb << "## Your Capabilities\n"
-      sb << "You can call tools to inspect the live application. Here are ALL available tools,\n"
-      sb << "grouped by category:\n\n"
-
-      categories.keys.sort.each do |category|
-        sb << "**#{category}\n"
-        categories[category].each do |t|
-          sb << "- `#{t[:name]}`: #{truncate(t[:desc])}\n"
-        end
-        sb << "\n"
+      sb << "Use the diagnostic tools provided in the tool definitions to inspect the live\n"
+      sb << "application. Available diagnostic categories:\n"
+      categories.each do |category|
+        sb << "- #{category}\n"
       end
-
+      sb << "\n"
       sb << "## Workflow\n"
       sb << "1. Understand the developer's problem description\n"
       sb << "2. Proactively call the most relevant tools to gather diagnostic data\n"
@@ -146,18 +166,11 @@ module DebugAgent
       sb.freeze
     end
 
-    private
-
-    def categorize_tools
-      categories = Hash.new { |h, k| h[k] = [] }
-      @registry.all_schemas.each do |schema|
-        fn = schema['function']
-        name = fn['name']
-        desc = fn['description']
-        category = extract_category(name)
-        categories[category] << { name: name, desc: desc }
-      end
-      categories
+    def available_categories
+      @registry.all_schemas
+               .map { |schema| extract_category(schema['function']['name']) }
+               .uniq
+               .sort
     end
 
     def extract_category(tool_name)
@@ -166,14 +179,6 @@ module DebugAgent
         return category if name_lower.include?(keyword)
       end
       'Other Tools'
-    end
-
-    def truncate(desc)
-      return '' if desc.nil? || desc.empty?
-      period = desc.index('.')
-      return desc[0..period] if period && period > 0 && period < 150
-      return desc[0..116] + '...' if desc.length > 120
-      desc
     end
   end
 end

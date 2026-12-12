@@ -17,20 +17,43 @@ module DebugAgent
   class ToolRegistry
     def initialize
       @tools = {}
+      @lock = Mutex.new
+      @version = 0
+      @cached_schemas = nil
+      @cached_schemas_key = nil
     end
 
     def register(tool)
-      @tools[tool.name] = tool
+      @lock.synchronize do
+        @tools[tool.name] = tool
+        @version += 1
+        @cached_schemas = nil
+        @cached_schemas_key = nil
+        tool
+      end
     end
 
     def get(name)
-      @tools[name]
+      @lock.synchronize { @tools[name] }
     end
 
-    # Schemas for every tool the LLM may call. Mutating tools are omitted
-    # while they are disabled.
+    # Snapshot key that changes whenever tool definitions or mutating visibility change.
+    def cache_key
+      @lock.synchronize { current_cache_key_locked }
+    end
+
+    # Schemas for every tool the LLM may call, sorted by tool name for a stable
+    # request prefix and cached until the registry or mutating flag changes.
     def all_schemas
-      visible_tools.map(&:to_schema)
+      @lock.synchronize do
+        key = current_cache_key_locked
+        return @cached_schemas if @cached_schemas && @cached_schemas_key == key
+
+        schemas = visible_tools_locked(key[1]).map { |t| deep_freeze(t.to_schema) }.freeze
+        @cached_schemas = schemas
+        @cached_schemas_key = key
+        schemas
+      end
     end
 
     # Runs a registered tool by name. Mutating tools are refused while they
@@ -39,7 +62,7 @@ module DebugAgent
     # instead of an ArgumentError from the keyword list); other tool errors are
     # returned as a structured {error: ...} hash.
     def execute(name, args)
-      tool = @tools[name]
+      tool = get(name)
       return { error: "Unknown tool: #{name}" } unless tool
 
       if tool.mutating && !DebugAgent.mutating_tools_allowed?
@@ -62,17 +85,41 @@ module DebugAgent
       end
     end
 
-    # Names of the tools the LLM may call (mutating tools omitted while off).
+    # Names of the tools the LLM may call, sorted by name (mutating tools omitted while off).
     def names
-      visible_tools.map(&:name)
+      @lock.synchronize do
+        visible_tools_locked(DebugAgent.mutating_tools_allowed?).map(&:name)
+      end
     end
 
     def mutating?(name)
-      tool = @tools[name]
+      tool = get(name)
       tool ? tool.mutating == true : false
     end
 
     private
+
+    def current_cache_key_locked
+      [@version, DebugAgent.mutating_tools_allowed?, @tools.size]
+    end
+
+    def deep_freeze(obj)
+      case obj
+      when Hash
+        obj.each do |k, v|
+          deep_freeze(k)
+          deep_freeze(v)
+        end
+        obj.freeze
+      when Array
+        obj.each { |v| deep_freeze(v) }
+        obj.freeze
+      when String
+        obj.freeze
+      else
+        obj
+      end
+    end
 
     # Declared parameters (required unless their schema says required: false)
     # whose key the caller omitted entirely (Symbol or String key). A key that
@@ -94,9 +141,10 @@ module DebugAgent
       flag == false
     end
 
-    def visible_tools
-      allowed = DebugAgent.mutating_tools_allowed?
-      @tools.values.reject { |tool| tool.mutating && !allowed }
+    def visible_tools_locked(allowed)
+      @tools.values
+            .reject { |tool| tool.mutating && !allowed }
+            .sort_by { |tool| tool.name.to_s }
     end
   end
 
