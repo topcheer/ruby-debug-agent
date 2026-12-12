@@ -201,7 +201,8 @@ module DebugAgent
         return json_response(405, { 'error' => 'method not allowed' }, headers) unless method == 'POST'
 
         (limiter ||= RateLimiter.new(config.rate_limit_per_minute))
-        unless limiter.allow?(client_ip(env))
+        proxies = config.respond_to?(:parsed_trusted_proxies) ? config.parsed_trusted_proxies : nil
+        unless limiter.allow?(client_ip(env, proxies))
           return json_response(429, { 'error' => 'rate limit exceeded, retry later' }, headers)
         end
 
@@ -396,18 +397,8 @@ module DebugAgent
       value.to_s
     end
 
-    def self.client_ip(env)
-      forwarded = env['HTTP_X_FORWARDED_FOR'].to_s
-      return forwarded.split(',').first.strip unless forwarded.empty?
-
-      addr = env['REMOTE_ADDR'].to_s
-      if addr.start_with?('[')
-        addr[1, addr.index(']') - 1] || addr
-      elsif addr.count(':') == 1
-        addr.split(':').first
-      else
-        addr
-      end
+    def self.client_ip(env, trusted_proxies = nil)
+      DebugAgent.client_ip(env['REMOTE_ADDR'], env, trusted_proxies: trusted_proxies)
     end
 
     def self.json_response(status, payload, extra_headers = {})

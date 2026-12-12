@@ -213,6 +213,41 @@ RSpec.describe 'M3 secret sanitization (egress gate, unified [REDACTED], source 
       expect(sanitized[:broken_json]).not_to include('malformedSentinelToken99')
       expect(sanitized[:broken_json]).not_to include('sk-malformed999999')
     end
+
+    it 'is an identity transform on secret-free data (preserves types and object references; copies only affected paths)' do
+      require 'set'
+      custom_class = Struct.new(:label, :count)
+      now = Time.now
+      tags = Set.new(%w[alpha beta])
+      custom_obj = custom_class.new('ok', 3)
+      clean_json = '{ "host": "localhost", "port": 4567 }'
+      clean_array = ['safe', 42, now, tags, custom_obj, clean_json]
+      clean_nested = { items: clean_array, timestamp: now, tags: tags, custom: custom_obj, json: clean_json }
+      clean_root = { status: 'ok', nested: clean_nested }
+
+      sanitized_clean = DebugAgent::Sanitizer.sanitize(clean_root)
+      expect(sanitized_clean).to equal(clean_root)
+      expect(sanitized_clean[:nested]).to equal(clean_nested)
+      expect(sanitized_clean[:nested][:items]).to equal(clean_array)
+      expect(sanitized_clean[:nested][:timestamp]).to equal(now)
+      expect(sanitized_clean[:nested][:tags]).to equal(tags)
+      expect(sanitized_clean[:nested][:custom]).to equal(custom_obj)
+      expect(sanitized_clean[:nested][:json]).to equal(clean_json)
+
+      # When a secret is present, only the affected path allocates new containers;
+      # untouched sibling subtrees keep the same reference and the input is never mutated.
+      untouched_branch = { count: 5, time: now, tags: tags }
+      affected_branch = { password: 'SECRET_M3_RULE9', keep: 'plain' }
+      mixed = { clean: untouched_branch, dirty: affected_branch }
+
+      sanitized_mixed = DebugAgent::Sanitizer.sanitize(mixed)
+      expect(sanitized_mixed).not_to equal(mixed)
+      expect(sanitized_mixed[:clean]).to equal(untouched_branch)
+      expect(sanitized_mixed[:dirty]).not_to equal(affected_branch)
+      expect(sanitized_mixed[:dirty][:password]).to eq('[REDACTED]')
+      expect(sanitized_mixed[:dirty][:keep]).to equal(affected_branch[:keep])
+      expect(affected_branch[:password]).to eq('SECRET_M3_RULE9')
+    end
   end
 
   describe 'egress sanitization in DebugEngine and ToolRegistry' do

@@ -65,6 +65,10 @@ module DebugAgent
   #                          polled once a second, content true/false, 1/0,
   #                          yes/no, on/off, enabled/disabled. It decides the
   #                          initial state; empty (default) = no file polling.
+  #   trusted_proxies        Additional reverse-proxy IPs/CIDRs (beyond loopback
+  #                          and private networks) whose X-Forwarded-For headers
+  #                          are trusted when resolving the client IP for rate
+  #                          limiting (DEBUG_AGENT_TRUSTED_PROXIES).
   #
   # Every field is optional: a nil value falls back to DEFAULTS.
   Config = Struct.new(
@@ -72,7 +76,7 @@ module DebugAgent
     :api_key, :cors_origin, :max_sessions, :session_ttl_seconds,
     :max_history_messages, :max_body_bytes, :rate_limit_per_minute,
     :allow_mutating_tools, :metrics_interval_seconds,
-    :runtime_toggle, :enabled_file,
+    :runtime_toggle, :enabled_file, :trusted_proxies,
     keyword_init: true
   ) do
     def self.from_env
@@ -90,8 +94,25 @@ module DebugAgent
         metrics_interval_seconds: env_int('DEBUG_AGENT_METRICS_INTERVAL_SECONDS', 10),
         runtime_toggle: env_bool('DEBUG_AGENT_RUNTIME_TOGGLE', false),
         enabled_file: ENV.fetch('DEBUG_AGENT_ENABLED_FILE', '').to_s.strip,
+        trusted_proxies: env_list('DEBUG_AGENT_TRUSTED_PROXIES'),
         llm: LLMConfig.new.defaults!
       )
+    end
+
+    # Comma-separated string list env value (trimmed, blanks dropped).
+    def self.env_list(key)
+      normalize_string_list(ENV[key])
+    end
+
+    def self.normalize_string_list(raw)
+      items =
+        case raw
+        when nil then []
+        when String then raw.split(',')
+        when Array then raw.flat_map { |v| v.to_s.split(',') }
+        else []
+        end
+      items.map { |s| s.to_s.strip }.reject(&:empty?).freeze
     end
 
     # Integer env value; unset, malformed or negative values fall back to the
@@ -124,7 +145,19 @@ module DebugAgent
     def initialize(*args, &block)
       super
       Config::DEFAULTS.each { |field, value| self[field] = value if self[field].nil? }
+      self.trusted_proxies = Config.normalize_string_list(self.trusted_proxies)
+      @parsed_trusted_proxies_src = self.trusted_proxies
+      @parsed_trusted_proxies = ClientIP.parse_trusted_proxies(self.trusted_proxies)
       self.llm = LLMConfig.new.defaults! if self.llm.nil?
+    end
+
+    # Pre-parsed IPAddr networks for trusted_proxies (parsed once at startup).
+    def parsed_trusted_proxies
+      if @parsed_trusted_proxies.nil? || !@parsed_trusted_proxies_src.equal?(self.trusted_proxies)
+        @parsed_trusted_proxies_src = self.trusted_proxies
+        @parsed_trusted_proxies = ClientIP.parse_trusted_proxies(self.trusted_proxies)
+      end
+      @parsed_trusted_proxies
     end
 
     # The agent api key is a secret: it is never included in to_h / to_json /
@@ -158,6 +191,7 @@ module DebugAgent
     allow_mutating_tools: false,
     metrics_interval_seconds: 10,
     runtime_toggle: false,
-    enabled_file: ''
+    enabled_file: '',
+    trusted_proxies: [].freeze
   }.freeze
 end

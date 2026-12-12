@@ -496,6 +496,7 @@ end
 | `DEBUG_AGENT_MAX_HISTORY` | `100` | Stored messages per session (oldest whole rounds dropped) |
 | `DEBUG_AGENT_MAX_BODY_BYTES` | `1048576` | Request body limit for POST endpoints (413 beyond) |
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
+| `DEBUG_AGENT_TRUSTED_PROXIES` | *(empty)* | Comma-separated IP addresses or CIDRs of reverse proxies whose `X-Forwarded-For` header is trusted (loopback and private networks are trusted by default). When deployed behind a public reverse proxy, add its IP/CIDR here or all clients share one rate-limit bucket |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `force_gc`, `set_log_level`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history, any other value outside 1..3600 falls back to `10` |
 
@@ -583,8 +584,13 @@ export DEBUG_AGENT_ENABLED=false                     # or switch it off entirely
 With a key set, present it as `Authorization: Bearer <key>`, `X-API-Key: <key>`,
 or open the UI as `/agent?api_key=<key>` (the page then sends it as a Bearer
 header). CORS becomes same-origin only unless `DEBUG_AGENT_CORS_ORIGIN` names an
-explicit origin. `POST /api/chat` is rate-limited per client IP (first
-`X-Forwarded-For` hop when behind a proxy — only trust it behind one you control).
+explicit origin. `POST /api/chat` is rate-limited per client IP: forwarding
+headers are only trusted when the direct peer is loopback, a private/link-local
+address, or listed in `DEBUG_AGENT_TRUSTED_PROXIES` (`X-Forwarded-For` is walked
+right-to-left skipping trusted proxies; other forwarding headers are ignored).
+When deploying behind a public reverse proxy, you must add the proxy's IP or
+CIDR range to `DEBUG_AGENT_TRUSTED_PROXIES` — otherwise every client is counted
+as the proxy's own address and shares a single rate-limit budget.
 
 ### Running the tests
 

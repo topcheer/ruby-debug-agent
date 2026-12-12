@@ -246,7 +246,7 @@ RSpec.describe DebugAgent::MiddlewareCore do
         it 'gives another client IP its own budget' do
           handler = build(config)
           3.times { request(handler, rack_env('POST', '/agent/api/chat', body: '{}')) }
-          expect(request(handler, rack_env('POST', '/agent/api/chat', body: '{}', headers: { 'X-Forwarded-For' => '203.0.113.9, 10.0.0.1' }))[0]).to eq(200)
+          expect(request(handler, rack_env('POST', '/agent/api/chat', body: '{}', remote_addr: '10.0.0.2:4444', headers: { 'X-Forwarded-For' => '203.0.113.9, 10.0.0.1' }))[0]).to eq(200)
           expect(request(handler, rack_env('POST', '/agent/api/chat', body: '{}', remote_addr: '192.0.2.5:9999'))[0]).to eq(200)
         end
 
@@ -402,9 +402,12 @@ RSpec.describe DebugAgent::MiddlewareCore do
       expect(described_class.client_ip(rack_env('GET', '/', remote_addr: '198.51.100.7'))).to eq('198.51.100.7')
     end
 
-    it 'honours the first X-Forwarded-For hop' do
-      env = rack_env('GET', '/', headers: { 'X-Forwarded-For' => '203.0.113.5, 10.0.0.1' })
-      expect(described_class.client_ip(env)).to eq('203.0.113.5')
+    it 'honours X-Forwarded-For right-to-left only from trusted peers' do
+      trusted_env = rack_env('GET', '/', remote_addr: '10.0.0.2:4444', headers: { 'X-Forwarded-For' => '203.0.113.5, 10.0.0.1' })
+      expect(described_class.client_ip(trusted_env)).to eq('203.0.113.5')
+
+      untrusted_env = rack_env('GET', '/', remote_addr: '198.51.100.7:4444', headers: { 'X-Forwarded-For' => '203.0.113.5, 10.0.0.1' })
+      expect(described_class.client_ip(untrusted_env)).to eq('198.51.100.7')
     end
 
     it 'handles IPv6 remotes' do

@@ -133,17 +133,45 @@ module DebugAgent
     end
 
     # Recursively sanitize any Ruby value (Hash, Array, String, Symbol, scalars)
-    # without mutating the caller's original structure.
+    # without mutating the caller's original structure. When a subtree contains
+    # no secrets, the original value and object reference are returned unchanged.
     def sanitize(value, depth = 0)
       return REDACTED if depth > MAX_DEPTH
 
       case value
       when Hash
-        value.each_with_object({}) do |(k, v), out|
-          out[k] = sanitize_entry(k, v, depth + 1)
+        out = nil
+        idx = 0
+        value.each do |k, v|
+          new_v = sanitize_entry(k, v, depth + 1)
+          if out
+            out[k] = new_v
+          elsif !new_v.equal?(v)
+            out = {}
+            i = 0
+            value.each do |prev_k, prev_v|
+              break if i == idx
+
+              out[prev_k] = prev_v
+              i += 1
+            end
+            out[k] = new_v
+          end
+          idx += 1
         end
+        out || value
       when Array
-        value.map { |item| sanitize(item, depth + 1) }
+        out = nil
+        value.each_with_index do |item, idx|
+          new_item = sanitize(item, depth + 1)
+          if out
+            out << new_item
+          elsif !new_item.equal?(item)
+            out = value[0, idx]
+            out << new_item
+          end
+        end
+        out || value
       when String
         sanitize_string(value, depth + 1)
       when Symbol
@@ -167,8 +195,8 @@ module DebugAgent
     end
 
     # Sanitize a string: if it is valid JSON representing an object or array,
-    # parse, recursively sanitize, and re-serialize; otherwise apply value-based
-    # secret pattern redaction directly on the string.
+    # parse, recursively sanitize, and re-serialize only when a change occurred;
+    # otherwise apply value-based secret pattern redaction directly on the string.
     def sanitize_string(str, depth = 0)
       return str unless str.is_a?(String)
       return str if str.empty? || str == REDACTED
@@ -180,7 +208,8 @@ module DebugAgent
           begin
             parsed = JSON.parse(stripped)
             if parsed.is_a?(Hash) || parsed.is_a?(Array)
-              return JSON.generate(sanitize(parsed, depth + 1))
+              sanitized = sanitize(parsed, depth + 1)
+              return sanitized.equal?(parsed) ? str : JSON.generate(sanitized)
             end
           rescue JSON::ParserError
             # Fall through to pattern matching on the raw string.
@@ -228,7 +257,7 @@ module DebugAgent
         end
       end
 
-      s
+      s == str ? str : s
     end
 
     # Sanitize cache keys that may embed tokens, URLs, or session/secret prefixes.
