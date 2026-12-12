@@ -48,7 +48,7 @@ module DebugAgent
           connection_id: conn_id,
           direction: direction, # 'sent' or 'received'
           size: size || data.to_s.bytesize,
-          preview: data.to_s[0...200]
+          preview: Sanitizer.sanitize_string(data.to_s)[0...200]
         }
         @ws_message_log.shift if @ws_message_log.size > 200
 

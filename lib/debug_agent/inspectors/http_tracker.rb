@@ -22,12 +22,13 @@ module DebugAgent
 
   module HttpRequestTracker
     def self.record(method, path, status, duration_ms, client = '')
+      safe_path = Sanitizer.sanitize_string(path.to_s)
       DebugAgent.instance_variable_get(:@buffer_lock).synchronize do
         buffer = DebugAgent.instance_variable_get(:@request_buffer)
         buffer << {
           timestamp: Time.now.iso8601,
           method: method,
-          path: path,
+          path: safe_path,
           status: status,
           duration_ms: duration_ms.round(2),
           client: client
@@ -85,7 +86,7 @@ module DebugAgent
         seq = DebugAgent.instance_variable_get(:@active_seq) + 1
         DebugAgent.instance_variable_set(:@active_seq, seq)
         DebugAgent.instance_variable_get(:@active_requests)[seq] = {
-          method: method.to_s, path: path.to_s, client: client.to_s,
+          method: method.to_s, path: Sanitizer.sanitize_string(path.to_s), client: client.to_s,
           started_at: started_at, started: started
         }
         seq

@@ -14,7 +14,7 @@ module DebugAgent
       @tested_routes_lock.synchronize do
         @tested_routes << {
           method: method,
-          path: path,
+          path: Sanitizer.sanitize_string(path.to_s),
           status: status,
           duration_ms: duration_ms,
           tested_at: Time.now.iso8601
@@ -98,12 +98,12 @@ module DebugAgent
       {
         status: response.code.to_i,
         status_message: response.message,
-        headers: response.each_header.to_h,
-        body: parsed_body,
+        headers: Sanitizer.sanitize(response.each_header.to_h),
+        body: Sanitizer.sanitize(parsed_body),
         duration_ms: duration,
         method: method,
-        path: path,
-        url: uri.to_s
+        path: Sanitizer.sanitize_string(path.to_s),
+        url: Sanitizer.sanitize_string(uri.to_s)
       }
     rescue Errno::ECONNREFUSED
       { error: "Connection refused — app not running on #{host}:#{app_port}" }

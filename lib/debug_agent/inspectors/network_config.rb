@@ -52,6 +52,8 @@ module DebugAgent
       http_proxy = nil if http_proxy.to_s.empty?
       https_proxy = nil if https_proxy.to_s.empty?
       no_proxy = nil if no_proxy.to_s.empty?
+      http_proxy = Sanitizer.sanitize_string(http_proxy) if http_proxy
+      https_proxy = Sanitizer.sanitize_string(https_proxy) if https_proxy
 
       mode =
         if from_env

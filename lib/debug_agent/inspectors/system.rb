@@ -33,15 +33,14 @@ module DebugAgent
   end
 
   register_tool('get_environment_variables', 'List environment variables (masked secrets)') do |prefix: ''|
-    secret_patterns = %w[KEY SECRET PASSWORD TOKEN CREDENTIAL]
     result = {}
     ENV.each do |k, v|
       next if !prefix.empty? && !k.upcase.start_with?(prefix.upcase)
 
-      if secret_patterns.any? { |s| k.upcase.include?(s) }
-        result[k] = '***masked***'
+      if Sanitizer.sensitive_key?(k)
+        result[k] = Sanitizer::REDACTED
       else
-        result[k] = v
+        result[k] = Sanitizer.sanitize_string(v)
       end
     end
     { variables: result, count: result.size }

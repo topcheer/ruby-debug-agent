@@ -46,7 +46,7 @@ module DebugAgent
         s[:query_times][fp] += duration_ms
         if duration_ms >= s[:slow_threshold_ms] && s[:slow_queries].size < 200
           s[:slow_queries] << {
-            sql: sql[0..500],
+            sql: Sanitizer.sanitize_sql(sql)[0..500],
             name: name,
             duration_ms: duration_ms.round(2),
             timestamp: finished.to_s

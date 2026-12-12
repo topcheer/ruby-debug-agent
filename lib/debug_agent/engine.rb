@@ -25,7 +25,7 @@ module DebugAgent
 
     def on_error(error)
       @had_error = true
-      @callback.on_error("LLM API error: #{error.message}")
+      @callback.on_error(Sanitizer.sanitize_string("LLM API error: #{error.message}"))
     end
   end
 
@@ -186,7 +186,7 @@ module DebugAgent
 
           cb.on_tool_start(tool_name, tc['function']['arguments'])
 
-          result = @tools.execute(tool_name, args)
+          result = Sanitizer.sanitize(@tools.execute(tool_name, args))
           result_str = JSON.generate(result)
           result_str = result_str[0..12_000] if result_str.length > 12_000
 

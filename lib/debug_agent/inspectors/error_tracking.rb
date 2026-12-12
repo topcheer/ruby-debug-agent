@@ -23,9 +23,9 @@ module DebugAgent
         @error_buffer << {
           timestamp: Time.now.iso8601,
           class: error.class.name,
-          message: error.message,
+          message: Sanitizer.sanitize_string(error.message.to_s),
           backtrace: (error.backtrace || []).first(10),
-          context: context
+          context: Sanitizer.sanitize(context)
         }
         @error_buffer.shift if @error_buffer.size > MAX_ERRORS
       end

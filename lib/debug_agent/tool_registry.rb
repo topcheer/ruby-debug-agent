@@ -75,14 +75,17 @@ module DebugAgent
         return { error: "#{missing.join(', ')} #{missing.length == 1 ? 'is' : 'are'} required" }
       end
 
-      begin
-        # The engine hands over parsed JSON, whose keys are Strings; tools declare
-        # keyword parameters, so symbolize first or every parameterised tool fails with
-        # "unknown keyword" when called from the LLM path.
-        tool.func.call(**args.transform_keys(&:to_sym))
-      rescue => e
-        { error: e.message }
-      end
+      result =
+        begin
+          # The engine hands over parsed JSON, whose keys are Strings; tools declare
+          # keyword parameters, so symbolize first or every parameterised tool fails with
+          # "unknown keyword" when called from the LLM path.
+          tool.func.call(**args.transform_keys(&:to_sym))
+        rescue => e
+          { error: e.message }
+        end
+
+      Sanitizer.sanitize(result)
     end
 
     # Names of the tools the LLM may call, sorted by name (mutating tools omitted while off).

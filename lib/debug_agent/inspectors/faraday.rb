@@ -15,7 +15,7 @@ module DebugAgent
       info = { name: name, class: conn.class.name }
 
       if conn.respond_to?(:url_prefix)
-        info[:url] = conn.url_prefix.to_s
+        info[:url] = Sanitizer.sanitize_string(conn.url_prefix.to_s)
         info[:host] = conn.url_prefix.host
         info[:port] = conn.url_prefix.port
         info[:scheme] = conn.url_prefix.scheme
@@ -38,7 +38,7 @@ module DebugAgent
         info[:adapter] = adapter if adapter
       end
 
-      info[:headers] = conn.headers.to_h if conn.respond_to?(:headers) && conn.headers.respond_to?(:to_h)
+      info[:headers] = Sanitizer.sanitize(conn.headers.to_h) if conn.respond_to?(:headers) && conn.headers.respond_to?(:to_h)
 
       info
     rescue => e

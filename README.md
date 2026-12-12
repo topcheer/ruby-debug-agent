@@ -368,9 +368,9 @@ without an engine.
 ### Configuration Inspector
 | Tool | Description |
 |------|-------------|
-| `get_config_snapshot` | All registered config values (sensitive keys masked) |
+| `get_config_snapshot` | All registered config values (sensitive values redacted as `[REDACTED]`) |
 | `get_config_sources` | Config source hierarchy (env, file, defaults) with effective values |
-| `get_env_vars` | Dump environment variables (ENV) with optional prefix filter. Sensitive values are automatically masked |
+| `get_env_vars` | Dump environment variables (ENV) with optional prefix filter. Sensitive values are automatically redacted as `[REDACTED]` |
 
 ### Feature Flags Inspector
 | Tool | Description |
@@ -448,7 +448,7 @@ without an engine.
 ### Security Inspector
 | Tool | Description |
 |------|-------------|
-| `get_active_sessions` | List active sessions from registered session stores (Rack::Session, ActiveRecord::Session). Shows session ID, user, creation, and expiry |
+| `get_active_sessions` | List active sessions from registered session stores (Rack::Session, ActiveRecord::Session). Shows hashed session ID prefix (`sha256:<8hex>`), user, creation, and expiry |
 | `get_auth_config` | List registered auth configurations (Devise, Warden, OmniAuth, Rack auth). Shows strategy, whether a secret is present, and token expiry |
 | `get_cors_config` | Show CORS settings (Rack::Cors config: allowed origins, methods, headers) |
 
@@ -498,6 +498,10 @@ end
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `force_gc`, `set_log_level`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history, any other value outside 1..3600 falls back to `10` |
+
+### Secret redaction (always on)
+
+Every tool result and tool error message passes through a recursive egress sanitizer (`DebugAgent::Sanitizer`) before it is written into the LLM conversation. Sensitive keys, secret value patterns (JWTs, PEM private keys, common provider prefixes, URL/connection-string/query-string credentials, `Bearer`/`Basic` tokens, sensitive headers) are replaced with `[REDACTED]`, while metadata keys (`password_policy`, `token_count`, `has_secret`, etc.) remain readable. Raw session identifiers are replaced with an 8-character SHA-256 prefix (`sha256:<8hex>`). Redaction cannot be disabled via configuration, environment variables, or tool parameters.
 
 ### Troubleshooting is read-only by default
 

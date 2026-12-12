@@ -10,8 +10,6 @@ module DebugAgent
   #   })
   @registered_configs = {}
 
-  SENSITIVE_KEY_PATTERN = /password|secret|token|api.?key|private.?key|credential/i
-
   class << self
     attr_reader :registered_configs
 
@@ -28,19 +26,11 @@ module DebugAgent
     private
 
     def mask_sensitive(key, value)
-      return value unless value.is_a?(String) || value.is_a?(Symbol)
-      return '***' if key.to_s =~ SENSITIVE_KEY_PATTERN
-      value
+      Sanitizer.sanitize_entry(key, value, 0)
     end
 
     def mask_config_hash(hash)
-      hash.map do |k, v|
-        if v.is_a?(Hash)
-          [k, mask_config_hash(v)]
-        else
-          [k, mask_sensitive(k, v)]
-        end
-      end.to_h
+      Sanitizer.sanitize(hash)
     end
   end
 
@@ -52,13 +42,14 @@ module DebugAgent
     end
 
     configs = registered_configs.map do |name, entry|
+      raw_values = entry[:values] || {}
       {
         name: name,
         source: entry[:source],
         registered_at: entry[:registered_at],
-        values: mask_config_hash(entry[:values] || {}),
-        key_count: (entry[:values] || {}).size,
-        masked_keys: (entry[:values] || {}).keys.select { |k| k.to_s =~ SENSITIVE_KEY_PATTERN }
+        values: mask_config_hash(raw_values),
+        key_count: raw_values.size,
+        masked_keys: raw_values.keys.select { |k| Sanitizer.sensitive_key?(k) }
       }
     end
 
@@ -83,11 +74,13 @@ module DebugAgent
     masked = {}
     sensitive_count = 0
     vars.each do |k, v|
-      if k =~ SENSITIVE_KEY_PATTERN
-        masked[k] = '***'
+      if Sanitizer.sensitive_key?(k)
+        masked[k] = Sanitizer::REDACTED
         sensitive_count += 1
       else
-        masked[k] = v
+        sanitized_val = Sanitizer.sanitize_string(v)
+        masked[k] = sanitized_val
+        sensitive_count += 1 if sanitized_val != v
       end
     end
 

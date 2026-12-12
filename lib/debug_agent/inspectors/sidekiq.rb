@@ -100,12 +100,12 @@ module DebugAgent
       samples << {
         class: job.klass,
         queue: job.queue,
-        args: job.args,
+        args: Sanitizer.sanitize(job.args),
         retry_count: job['retry_count'],
         failed_at: job['failed_at'],
         next_retry: job['next_at'] || job.at,
         jid: job.jid,
-        error_message: job['error_message'],
+        error_message: Sanitizer.sanitize(job['error_message']),
         error_class: job['error_class']
       }
     end

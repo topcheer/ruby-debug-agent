@@ -64,18 +64,19 @@ module DebugAgent
     results = targets.map do |cfg_name, cfg|
       begin
         if cfg.is_a?(Hash)
+          sanitized_cfg = Sanitizer.sanitize(cfg)
           normalized = {
             name: cfg_name,
-            strategy: cfg[:strategy] || cfg['strategy'],
-            secret_present: cfg.key?(:secret_present) ? cfg[:secret_present] : cfg['secret_present'],
-            token_expiry: cfg[:token_expiry] || cfg['token_expiry']
-          }.merge(cfg.reject { |k, _| %i[strategy secret_present token_expiry].include?(k.to_sym) })
+            strategy: sanitized_cfg[:strategy] || sanitized_cfg['strategy'],
+            secret_present: sanitized_cfg.key?(:secret_present) ? sanitized_cfg[:secret_present] : sanitized_cfg['secret_present'],
+            token_expiry: sanitized_cfg[:token_expiry] || sanitized_cfg['token_expiry']
+          }.merge(sanitized_cfg.reject { |k, _| %i[strategy secret_present token_expiry].include?(k.to_sym) })
           normalized
         else
-          { name: cfg_name, type: cfg.class.name, raw: cfg.inspect }
+          { name: cfg_name, type: cfg.class.name, raw: Sanitizer.sanitize_inspect(cfg.inspect) }
         end
       rescue => e
-        { name: cfg_name, error: e.message }
+        { name: cfg_name, error: Sanitizer.sanitize_string(e.message) }
       end
     end
 
@@ -165,7 +166,7 @@ module DebugAgent
       begin
         data = store.to_hash
         info[:session_count] = data.size
-        info[:keys] = data.keys.first(50)
+        info[:keys] = data.keys.first(50).map { |k| Sanitizer.sanitize_string(k.to_s) }
         info[:has_user] = data.key?('user_id') || data.key?(:user_id) || data.key?('user')
       rescue
         info[:session_count] = 'unable to read'
@@ -179,12 +180,13 @@ module DebugAgent
         info[:session_count] = sessions.size
         info[:sessions] = sessions.first(20).map do |sess|
           sess_data = begin
-            sess.respond_to?(:data) ? sess.data.keys : []
+            sess.respond_to?(:data) ? sess.data.keys.map { |k| Sanitizer.sanitize_string(k.to_s) } : []
           rescue
             []
           end
+          raw_sid = sess.respond_to?(:session_id) ? sess.session_id : sess.id
           {
-            session_id: sess.respond_to?(:session_id) ? sess.session_id : sess.id,
+            session_id: Sanitizer.hash_session_id(raw_sid),
             data: sess_data,
             created_at: sess.respond_to?(:created_at) ? sess.created_at : nil,
             updated_at: sess.respond_to?(:updated_at) ? sess.updated_at : nil
@@ -198,7 +200,7 @@ module DebugAgent
     # Generic session store with session_id method
     if store.respond_to?(:session_id)
       begin
-        info[:session_id] = store.session_id
+        info[:session_id] = Sanitizer.hash_session_id(store.session_id)
       rescue
         # ignore
       end

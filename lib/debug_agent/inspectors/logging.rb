@@ -24,10 +24,11 @@ module DebugAgent
       args = args.is_a?(Array) ? args : [args]
       # Logger passes (message, progname); pick the meaningful value.
       msg = args.compact.first
+      raw_msg = msg.respond_to?(:to_str) ? msg.to_s : msg.inspect
       entry = {
         timestamp: Time.now.iso8601,
         severity: severity_label(severity),
-        message: msg.respond_to?(:to_str) ? msg.to_s : msg.inspect
+        message: Sanitizer.sanitize_string(raw_msg)
       }
       @log_buffer_lock.synchronize do
         @log_buffer << entry

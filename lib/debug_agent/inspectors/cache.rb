@@ -23,7 +23,7 @@ module DebugAgent
           size: data.size,
           max_size: cache.instance_variable_get(:@max_size),
           tracked_keys: key_access.size,
-          sample_keys: data.keys.first(50)
+          sample_keys: data.keys.first(50).map { |k| Sanitizer.sanitize_cache_key(k) }
         }
       elsif defined?(::ActiveSupport::Cache::Store) && defined?(::ActiveSupport::Cache) &&
             cache.is_a?(::ActiveSupport::Cache::Store)
@@ -33,7 +33,7 @@ module DebugAgent
         {
           type: 'Hash',
           size: cache.size,
-          sample_keys: cache.keys.first(50)
+          sample_keys: cache.keys.first(50).map { |k| Sanitizer.sanitize_cache_key(k) }
         }
       else
         stats = best_effort_cache_stats(cache)
@@ -146,7 +146,7 @@ module DebugAgent
     {
       cache: cache_name,
       total_keys: keys.size,
-      keys: keys.first(500)
+      keys: keys.first(500).map { |k| Sanitizer.sanitize_cache_key(k) }
     }
   rescue => e
     { error: e.message }
