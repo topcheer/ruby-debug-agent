@@ -163,6 +163,97 @@ RSpec.describe 'M5 tool timeouts, bounded pools, in-tool caps, and concurrency' 
 
       expect(Thread.list.size).to be <= baseline + 1
     end
+
+    it 'spawns up to min(in_flight, 16) workers under saturation after warm-up and recovers in one stuck duration' do
+      pool = DebugAgent::ToolTimeout::BoundedWorkerPool.new(max_workers: 16, name: 'm5-drain-pool')
+      stuck_duration = 0.5
+
+      # Warm-up with sequential calls so live_workers starts well below 16.
+      3.times do
+        val = DebugAgent::ToolTimeout.run_in_tool_pool('warmup', timeout_seconds: 1.0, pool: pool) { |_ctx| :ok }
+        expect(val).to eq(:ok)
+      end
+      expect(pool.live_workers).to be < 16
+
+      # Fire 60 concurrent calls of a stuck tool (16 accepted, 44 rejected).
+      burst_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      outcomes = Array.new(60)
+      threads = Array.new(60) do |i|
+        Thread.new do
+          DebugAgent::ToolTimeout.run_in_tool_pool("stuck_#{i}", timeout_seconds: 0.08, pool: pool) do |_ctx|
+            sleep(stuck_duration)
+            :done
+          end
+          outcomes[i] = :ok
+        rescue DebugAgent::ToolTimeout::ToolTimeoutError
+          outcomes[i] = :timeout
+        rescue DebugAgent::ToolTimeout::ToolSaturatedError
+          outcomes[i] = :rejected
+        end
+      end
+      threads.each(&:join)
+
+      expect(outcomes.count(:timeout)).to eq(16)
+      expect(outcomes.count(:rejected)).to eq(44)
+      expect(pool.live_workers).to eq(16)
+
+      # All 16 stuck jobs must run in parallel and drain within roughly one stuck
+      # duration (not 16/2 * stuck_duration), allowing a healthy tool to succeed.
+      recovered_val = nil
+      deadline = burst_started + 2.5
+      until Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        begin
+          recovered_val = DebugAgent::ToolTimeout.run_in_tool_pool('zz_quick', timeout_seconds: 0.2, pool: pool) { |_ctx| { ok: true } }
+          break
+        rescue DebugAgent::ToolTimeout::ToolSaturatedError
+          sleep(0.02)
+        end
+      end
+      recovery_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - burst_started
+
+      expect(recovered_val).to eq({ ok: true })
+      expect(recovery_elapsed).to be < (stuck_duration * 2.2)
+    ensure
+      pool&.shutdown
+    end
+
+    it 'starts every accepted call immediately so a healthy call never times out waiting in the queue' do
+      pool = DebugAgent::ToolTimeout::BoundedWorkerPool.new(max_workers: 16, name: 'm5-noqueue-pool')
+      release = Queue.new
+
+      # Warm up with sequential calls so live_workers < 16.
+      2.times do
+        DebugAgent::ToolTimeout.run_in_tool_pool('warmup', timeout_seconds: 1.0, pool: pool) { |_ctx| :ok }
+      end
+      expect(pool.live_workers).to be < 16
+
+      # Occupy 15 of 16 slots with stuck tools that ignore cancellation.
+      stuck_threads = Array.new(15) do |i|
+        Thread.new do
+          begin
+            DebugAgent::ToolTimeout.run_in_tool_pool("slow_#{i}", timeout_seconds: 0.06, pool: pool) do |_ctx|
+              release.pop
+              :done
+            end
+          rescue DebugAgent::ToolTimeout::ToolTimeoutError
+            :timeout
+          end
+        end
+      end
+      stuck_threads.each(&:join)
+
+      expect(pool.in_flight).to eq(15)
+      expect(pool.live_workers).to be >= 15
+
+      # The 16th slot is free: an accepted quick tool must run immediately and
+      # return its result rather than timing out queued behind the 15 stuck jobs.
+      val = DebugAgent::ToolTimeout.run_in_tool_pool('zz_quick', timeout_seconds: 0.15, pool: pool) { |_ctx| { quick: true } }
+      expect(val).to eq({ quick: true })
+      expect(pool.live_workers).to eq(16)
+    ensure
+      20.times { release << :go } rescue nil
+      pool&.shutdown
+    end
   end
 
   describe 'in-tool timeouts, subprocess reaping, parameter clamping, callbacks, and cooldowns' do

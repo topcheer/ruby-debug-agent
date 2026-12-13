@@ -165,9 +165,8 @@ module DebugAgent
           return false if @in_flight >= @max_workers
 
           @in_flight += 1
-          if @idle_workers == 0 && @workers.size < @max_workers
-            spawn_worker_locked!
-          end
+          target_workers = [@in_flight, @max_workers].min
+          spawn_worker_locked! while @workers.size < target_workers
           @queue << [block, tool_ctx, on_done]
           true
         end
@@ -204,7 +203,6 @@ module DebugAgent
         @queue = Queue.new
         @workers = []
         @in_flight = 0
-        @idle_workers = 0
         @shutdown = false
       end
 
@@ -216,9 +214,7 @@ module DebugAgent
           Thread.current.report_on_exception = false
           Thread.current.name = worker_name if Thread.current.respond_to?(:name=)
           loop do
-            @mutex.synchronize { @idle_workers += 1 }
             job = queue.pop
-            @mutex.synchronize { @idle_workers -= 1 }
             break if job == :shutdown
 
             block, tool_ctx, on_done = job
