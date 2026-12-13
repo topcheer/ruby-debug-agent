@@ -249,6 +249,17 @@ module DebugAgent
       @default_tool_timeout_seconds || ToolTimeout.tool_timeout_from_env
     end
 
+    # Sets the default tool-result budget in characters (nil restores the
+    # env/12000 fallback). Integers are clamped to 1000..100000.
+    def set_default_tool_result_max_chars(chars)
+      @default_tool_result_max_chars = chars.nil? ? nil : ResultFormatter.parse_budget(chars)
+    end
+
+    # Effective default tool-result budget in characters.
+    def default_tool_result_max_chars
+      @default_tool_result_max_chars || ResultFormatter.budget_from_env
+    end
+
     # Enables or disables mutating tools for the global registry.
     def set_allow_mutating_tools(allowed)
       @allow_mutating_tools = allowed ? true : false

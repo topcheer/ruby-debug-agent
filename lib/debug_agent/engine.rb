@@ -38,6 +38,9 @@ module DebugAgent
       if @config.respond_to?(:tool_timeout_seconds)
         DebugAgent.set_default_tool_timeout(@config.tool_timeout_seconds)
       end
+      if @config.respond_to?(:tool_result_max_chars)
+        DebugAgent.set_default_tool_result_max_chars(@config.tool_result_max_chars)
+      end
       DebugAgent.warn_if_unauthenticated(@config)
       # Flight recorder: one sampler per process, first start wins (0 disables).
       MetricHistory.start(@config.respond_to?(:metrics_interval_seconds) ? @config.metrics_interval_seconds : nil)
@@ -281,10 +284,11 @@ module DebugAgent
       rescue JSON::ParserError
       end
 
+      # The M3 sanitizer runs first; the M6 budget is measured on the redacted
+      # string. This is the single place a tool result is written (the serial,
+      # mutating and concurrent read-only paths all come through here).
       result = Sanitizer.sanitize(@tools.execute(tool_name, args))
-      result_str = JSON.generate(result)
-      result_str = result_str[0..12_000] if result_str.length > 12_000
-      result_str
+      ResultFormatter.format(result, budget: DebugAgent.default_tool_result_max_chars)
     end
   end
 

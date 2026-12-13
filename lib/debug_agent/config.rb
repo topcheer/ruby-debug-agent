@@ -71,6 +71,9 @@ module DebugAgent
   #                          limiting (DEBUG_AGENT_TRUSTED_PROXIES).
   #   tool_timeout_seconds   Default per-tool execution deadline in seconds
   #                          (DEBUG_AGENT_TOOL_TIMEOUT_SECONDS, default 30.0).
+  #   tool_result_max_chars   Maximum size of a tool result in characters before
+  #                          it is trimmed by shape (DEBUG_AGENT_TOOL_RESULT_MAX_CHARS,
+  #                          default 12000, clamped to 1000..100000).
   #
   # Every field is optional: a nil value falls back to DEFAULTS.
   Config = Struct.new(
@@ -79,7 +82,7 @@ module DebugAgent
     :max_history_messages, :max_body_bytes, :rate_limit_per_minute,
     :allow_mutating_tools, :metrics_interval_seconds,
     :runtime_toggle, :enabled_file, :trusted_proxies,
-    :tool_timeout_seconds,
+    :tool_timeout_seconds, :tool_result_max_chars,
     keyword_init: true
   ) do
     def self.from_env
@@ -99,6 +102,7 @@ module DebugAgent
         enabled_file: ENV.fetch('DEBUG_AGENT_ENABLED_FILE', '').to_s.strip,
         trusted_proxies: env_list('DEBUG_AGENT_TRUSTED_PROXIES'),
         tool_timeout_seconds: ToolTimeout.tool_timeout_from_env,
+        tool_result_max_chars: ResultFormatter.budget_from_env,
         llm: LLMConfig.new.defaults!
       )
     end
@@ -156,6 +160,7 @@ module DebugAgent
         self.tool_timeout_seconds,
         ToolTimeout::DEFAULT_TOOL_TIMEOUT_SECONDS
       )
+      self.tool_result_max_chars = ResultFormatter.parse_budget(self.tool_result_max_chars)
       self.llm = LLMConfig.new.defaults! if self.llm.nil?
     end
 
@@ -201,6 +206,7 @@ module DebugAgent
     runtime_toggle: false,
     enabled_file: '',
     trusted_proxies: [].freeze,
-    tool_timeout_seconds: ToolTimeout::DEFAULT_TOOL_TIMEOUT_SECONDS
+    tool_timeout_seconds: ToolTimeout::DEFAULT_TOOL_TIMEOUT_SECONDS,
+    tool_result_max_chars: ResultFormatter::DEFAULT_BUDGET
   }.freeze
 end

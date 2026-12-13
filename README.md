@@ -498,6 +498,7 @@ end
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
 | `DEBUG_AGENT_TRUSTED_PROXIES` | *(empty)* | Comma-separated IP addresses or CIDRs of reverse proxies whose `X-Forwarded-For` header is trusted (loopback and private networks are trusted by default). When deployed behind a public reverse proxy, add its IP/CIDR here or all clients share one rate-limit bucket |
 | `DEBUG_AGENT_TOOL_TIMEOUT_SECONDS` | `30` | Default per-tool execution deadline in seconds (`{"error": "tool '<name>' timed out after <N> seconds"}`); tools may declare their own limits (e.g. `take_heap_snapshot`: 120s, `start_cpu_profile`: 90s) |
+| `DEBUG_AGENT_TOOL_RESULT_MAX_CHARS` | `12000` | Maximum size of a tool result in characters, measured after redaction. Within the budget the result is returned exactly as serialized; over it the result is trimmed by shape and marked `"truncated": true` (see *Tool result budget*). Integers are clamped to 1000..100000; unset, empty or not an integer (floats included) means 12000 |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `force_gc`, `set_log_level`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history, any other value outside 1..3600 falls back to `10` |
 
@@ -514,6 +515,21 @@ end
   - `trigger_gc` / `force_gc`: mutating-tool gate plus 10s per-tool cooldown.
   - Subprocess helpers (`ps`, `df`, `netstat`): hard timeout (5s / 2s) with process termination and reaping.
 - **Concurrency**: when the model requests multiple tool calls in a single turn, contiguous read-only calls run concurrently (up to 4 in parallel) with results returned in original call order; mutating tool calls always execute strictly serially.
+
+### Tool result budget
+
+Every tool result (after secret redaction) is serialized and measured in characters against `DEBUG_AGENT_TOOL_RESULT_MAX_CHARS` (default `12000`, clamped to `1000..100000`). This replaces the old 12000-character hard cut that could leave the model with half a JSON document.
+
+- **Within the budget**: the serialized result is returned unchanged, character for character, with no keys added.
+- **Over the budget**: the original result is trimmed by shape, one round at a time, until a round fits. Each round starts from the original result:
+  - an array with more than 50 items keeps its first K items (K = 20, then 10, 5, 2) and the object that contains it gets a sibling key `<field>_truncated` with the number of omitted items; an array with no containing object becomes `{"items": [...], "items_truncated": N}`;
+  - a string value longer than 2000 characters keeps its first 2000 characters followed by `… [truncated, total N chars]` (keys are never trimmed);
+  - an object or array at depth 7 or deeper is replaced by `[object, depth limit]`.
+- **Top-level shapes**: an object gets `"truncated": true`; an array becomes `{"items": [...], "items_truncated": N, "truncated": true}` (`items_truncated` only when items were omitted); a string becomes `{"result": "…", "truncated": true}`. Numbers, booleans and `null` can never exceed the budget.
+- **Key collisions**: when trimming, the formatter's `truncated` / `<field>_truncated` values win over keys of the same name in the tool's own result.
+- **Fallback**: if nothing can be trimmed or the last round still does not fit, the result is `{"error": "result too large", "chars": N, "preview": "…"}` (the first 2000 characters, or `budget - 400` when the budget is below 2400), never a half JSON document.
+
+The budget counts characters, not bytes, so multi-byte text is never split, and non-ASCII characters are sent unescaped. Trimming runs on every engine path that writes a tool result, including the concurrent read-only path.
 
 ### Secret redaction (always on)
 
