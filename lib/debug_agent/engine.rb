@@ -35,6 +35,9 @@ module DebugAgent
     def initialize(config = nil)
       @config = config || Config.from_env
       DebugAgent.set_allow_mutating_tools(@config.allow_mutating_tools)
+      if @config.respond_to?(:tool_timeout_seconds)
+        DebugAgent.set_default_tool_timeout(@config.tool_timeout_seconds)
+      end
       DebugAgent.warn_if_unauthenticated(@config)
       # Flight recorder: one sampler per process, first start wins (0 disables).
       MetricHistory.start(@config.respond_to?(:metrics_interval_seconds) ? @config.metrics_interval_seconds : nil)
@@ -169,34 +172,15 @@ module DebugAgent
           return
         end
 
-        # Execute tool calls
+        # Execute tool calls (contiguous read-only calls run concurrently up to
+        # MAX_CONCURRENT_TOOL_CALLS while mutating calls stay strictly serial).
         session.add_message({
           'role' => 'assistant',
           'content' => handler.content,
           'tool_calls' => handler.tool_calls
         })
 
-        handler.tool_calls.each do |tc|
-          tool_name = tc['function']['name']
-          args = {}
-          begin
-            args = JSON.parse(tc['function']['arguments'] || '{}')
-          rescue JSON::ParserError
-          end
-
-          cb.on_tool_start(tool_name, tc['function']['arguments'])
-
-          result = Sanitizer.sanitize(@tools.execute(tool_name, args))
-          result_str = JSON.generate(result)
-          result_str = result_str[0..12_000] if result_str.length > 12_000
-
-          cb.on_tool_result(tool_name, result_str)
-          session.add_message({
-            'role' => 'tool',
-            'tool_call_id' => tc['id'],
-            'content' => result_str
-          })
-        end
+        execute_tool_calls(handler.tool_calls, session, cb)
       end
 
       # Max rounds — force final summary
@@ -212,6 +196,95 @@ module DebugAgent
       handler = EngineStreamHandler.new(cb)
       @llm.chat_stream_raw(final_messages, [], 'none', handler)
       cb.on_complete
+    end
+
+    def execute_tool_calls(tool_calls, session, cb)
+      partition_tool_batches(tool_calls).each do |mode, batch|
+        if mode == :concurrent && batch.size > 1
+          execute_concurrent_batch(batch, session, cb)
+        else
+          batch.each do |tc|
+            tool_name = tc['function']['name']
+            raw_args = tc['function']['arguments']
+            cb.on_tool_start(tool_name, raw_args)
+            result_str = run_single_tool_call(tool_name, raw_args)
+            cb.on_tool_result(tool_name, result_str)
+            session.add_message({
+              'role' => 'tool',
+              'tool_call_id' => tc['id'],
+              'content' => result_str
+            })
+          end
+        end
+      end
+    end
+
+    def partition_tool_batches(tool_calls)
+      batches = []
+      tool_calls.each do |tc|
+        tool_name = tc.dig('function', 'name')
+        is_mutating = @tools.respond_to?(:mutating?) && @tools.mutating?(tool_name)
+        if is_mutating
+          batches << [:serial, [tc]]
+        elsif batches.last && batches.last[0] == :concurrent
+          batches.last[1] << tc
+        else
+          batches << [:concurrent, [tc]]
+        end
+      end
+      batches
+    end
+
+    def execute_concurrent_batch(batch, session, cb)
+      batch.each do |tc|
+        cb.on_tool_start(tc['function']['name'], tc['function']['arguments'])
+      end
+
+      results = Array.new(batch.size)
+      work = Queue.new
+      batch.each_with_index { |tc, idx| work << [idx, tc] }
+
+      worker_count = [batch.size, ToolTimeout::MAX_CONCURRENT_TOOL_CALLS].min
+      workers = Array.new(worker_count) do
+        Thread.new do
+          Thread.current.report_on_exception = false
+          loop do
+            item = begin
+              work.pop(true)
+            rescue ThreadError
+              nil
+            end
+            break unless item
+
+            idx, tc = item
+            results[idx] = run_single_tool_call(tc['function']['name'], tc['function']['arguments'])
+          end
+        end
+      end
+      workers.each(&:join)
+
+      batch.each_with_index do |tc, idx|
+        result_str = results[idx]
+        cb.on_tool_result(tc['function']['name'], result_str)
+        session.add_message({
+          'role' => 'tool',
+          'tool_call_id' => tc['id'],
+          'content' => result_str
+        })
+      end
+    end
+
+    def run_single_tool_call(tool_name, raw_args)
+      args = {}
+      begin
+        args = JSON.parse(raw_args || '{}')
+      rescue JSON::ParserError
+      end
+
+      result = Sanitizer.sanitize(@tools.execute(tool_name, args))
+      result_str = JSON.generate(result)
+      result_str = result_str[0..12_000] if result_str.length > 12_000
+      result_str
     end
   end
 

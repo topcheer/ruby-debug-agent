@@ -4,6 +4,9 @@ module DebugAgent
   #
   #   DebugAgent.register_redis_client(:cache, Redis.new(url: ENV['REDIS_URL']))
   @redis_clients = {}
+  REDIS_IO_TIMEOUT_SECONDS = 10.0
+  REDIS_PING_TIMEOUT_SECONDS = 5.0
+  MAX_REDIS_LATENCY_SAMPLES = 50
 
   class << self
     attr_reader :redis_clients
@@ -79,9 +82,11 @@ module DebugAgent
             info[:db]   = conn[:db]
           end
 
-          # Ping to confirm reachability
+          # Ping to confirm reachability (bounded by in-tool timeout)
           info[:connected] = begin
-            redis_conn.ping == 'PONG'
+            ToolTimeout.run_io(REDIS_PING_TIMEOUT_SECONDS, label: "redis ping (#{client_name})") do
+              redis_conn.ping == 'PONG'
+            end
           rescue => e
             info[:ping_error] = e.message
             false
@@ -107,7 +112,9 @@ module DebugAgent
     _name, client = DebugAgent.with_redis(name)
     return { error: 'No Redis clients registered. Call DebugAgent.register_redis_client(:name, client).' } unless client
 
-    raw = DebugAgent.with_redis_connection(client, &:info)
+    raw = ToolTimeout.run_io(REDIS_IO_TIMEOUT_SECONDS, label: 'redis info') do
+      DebugAgent.with_redis_connection(client, &:info)
+    end
     sections = {}
 
     # Group known INFO keys into sections
@@ -149,18 +156,21 @@ module DebugAgent
     _name, client = DebugAgent.with_redis(name)
     return { error: 'No Redis clients registered. Call DebugAgent.register_redis_client(:name, client).' } unless client
 
-    samples = samples.to_i
-    samples = 10 if samples <= 0
+    samples = ToolTimeout.clamp_int(samples, 1, MAX_REDIS_LATENCY_SAMPLES, 10)
 
     latencies = []
+    ctx = ToolTimeout.current_context
     DebugAgent.with_redis_connection(client) do |redis_conn|
       samples.times do
+        break if ctx&.cancelled?
+
         start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        redis_conn.ping
+        ToolTimeout.run_io(REDIS_PING_TIMEOUT_SECONDS, label: 'redis ping') { redis_conn.ping }
         finish = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         latencies << ((finish - start) * 1000.0)
       end
     end
+    next { error: 'Redis latency measurement cancelled before completing any sample' } if latencies.empty?
 
     {
       samples: latencies.size,
@@ -180,7 +190,9 @@ module DebugAgent
     _name, client = DebugAgent.with_redis(name)
     return { error: 'No Redis clients registered. Call DebugAgent.register_redis_client(:name, client).' } unless client
 
-    db_size = DebugAgent.with_redis_connection(client, &:dbsize)
+    db_size = ToolTimeout.run_io(REDIS_IO_TIMEOUT_SECONDS, label: 'redis dbsize') do
+      DebugAgent.with_redis_connection(client, &:dbsize)
+    end
 
     {
       db_size: db_size,

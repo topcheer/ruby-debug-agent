@@ -1,6 +1,7 @@
 require_relative 'debug_agent/version'
 require_relative 'debug_agent/sanitizer'
 require_relative 'debug_agent/client_ip'
+require_relative 'debug_agent/tool_timeout'
 require_relative 'debug_agent/config'
 require_relative 'debug_agent/runtime_switch'
 require_relative 'debug_agent/tool_registry'

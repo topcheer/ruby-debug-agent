@@ -2,10 +2,36 @@ require 'objspace'
 require 'thread'
 
 module DebugAgent
+  GC_COOLDOWN_SECONDS = 10.0
+  @gc_cooldown_lock = Mutex.new
+  @gc_last_triggered_at = {}
+
+  class << self
+    # Enforce a per-tool cooldown on forced GC calls so repeated invocations
+    # cannot stall the host process with back-to-back STW pauses.
+    def check_gc_cooldown(tool_key)
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @gc_cooldown_lock.synchronize do
+        last = @gc_last_triggered_at[tool_key]
+        if last && (now - last) < GC_COOLDOWN_SECONDS
+          remaining = (GC_COOLDOWN_SECONDS - (now - last)).ceil
+          return "GC cooldown active: wait #{remaining}s before triggering again"
+        end
+        @gc_last_triggered_at[tool_key] = now
+        nil
+      end
+    end
+
+    def reset_gc_cooldowns
+      @gc_cooldown_lock.synchronize { @gc_last_triggered_at.clear }
+    end
+  end
+
   # get_gc_stats lives in inspectors/gc.rb (the richer definition); this file
   # used to register a second, shadowed one that was never reachable.
   register_tool('get_memory_summary', 'Get process memory usage: RSS, object counts') do
-    rss = `ps -o rss= -p #{Process.pid}`.to_i / 1024.0
+    out, _err = ToolTimeout.run_subprocess(['ps', '-o', 'rss=', '-p', Process.pid.to_s], timeout: 5.0)
+    rss = out.to_i / 1024.0
     counts = ObjectSpace.count_objects
     top_types = counts.sort_by { |_, v| -v }.first(15).to_h
     {
@@ -19,6 +45,10 @@ module DebugAgent
   end
 
   register_tool('trigger_gc', 'Trigger GC and show before/after comparison', mutating: true) do
+    if (cooldown_err = check_gc_cooldown(:trigger_gc))
+      next { error: cooldown_err }
+    end
+
     before = ObjectSpace.count_objects.values.sum
     GC.start
     after = ObjectSpace.count_objects.values.sum

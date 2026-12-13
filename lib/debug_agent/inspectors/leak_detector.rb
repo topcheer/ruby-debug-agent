@@ -12,9 +12,15 @@ module DebugAgent
 
   register_tool('take_heap_snapshot',
                 'Take a heap snapshot recording object counts by type, heap slots, ' \
-                'and GC counts. Returns a snapshot ID for later comparison.') do
+                'and GC counts. Returns a snapshot ID for later comparison.',
+                timeout_seconds: 120) do
     counts = Hash.new(0)
+    ctx = ToolTimeout.current_context
+    scanned = 0
     ObjectSpace.each_object do |obj|
+      scanned += 1
+      break if (scanned % 10_000).zero? && ctx&.cancelled?
+
       begin
         name = obj.class.name || obj.class.to_s
         counts[name] += 1

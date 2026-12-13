@@ -66,16 +66,18 @@ module DebugAgent
     # Sidekiq::Cron jobs
     if defined?(::Sidekiq::Cron::Job)
       begin
-        ::Sidekiq::Cron::Job.all.each do |cron_job|
-          jobs << {
-            name: cron_job.name,
-            schedule: cron_job.cron,
-            class: cron_job.klass,
-            queue: cron_job.queue_name,
-            enabled: cron_job.status == 'enabled',
-            source: 'sidekiq-cron',
-            last_run: cron_job.last_enqueue_time
-          }
+        ToolTimeout.run_io(5.0, label: 'Sidekiq::Cron jobs') do
+          ::Sidekiq::Cron::Job.all.each do |cron_job|
+            jobs << {
+              name: cron_job.name,
+              schedule: cron_job.cron,
+              class: cron_job.klass,
+              queue: cron_job.queue_name,
+              enabled: cron_job.status == 'enabled',
+              source: 'sidekiq-cron',
+              last_run: cron_job.last_enqueue_time
+            }
+          end
         end
       rescue => e
         jobs << { source: 'sidekiq-cron', error: e.message }

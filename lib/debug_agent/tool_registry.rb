@@ -12,7 +12,7 @@ module DebugAgent
   # DebugAgent.safe_http_method?). Mutating tools are hidden from the LLM and
   # from /api/tools and refused by ToolRegistry#execute unless
   # DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true.
-  ToolDefinition = Struct.new(:name, :description, :func, :params, :mutating, keyword_init: true)
+  ToolDefinition = Struct.new(:name, :description, :func, :params, :mutating, :timeout_seconds, keyword_init: true)
 
   class ToolRegistry
     def initialize
@@ -56,12 +56,13 @@ module DebugAgent
       end
     end
 
-    # Runs a registered tool by name. Mutating tools are refused while they
-    # are disabled; parameters the tool declares as required are validated
-    # before the call (an omitted one yields {error: "<name> is required"}
-    # instead of an ArgumentError from the keyword list); other tool errors are
-    # returned as a structured {error: ...} hash.
-    def execute(name, args)
+    # Runs a registered tool by name on the bounded worker pool with a hard
+    # deadline. Mutating tools are refused while they are disabled; parameters
+    # the tool declares as required are validated before the call (an omitted
+    # one yields {error: "<name> is required"} instead of an ArgumentError from
+    # the keyword list); timeouts and other tool errors are returned as a
+    # structured {error: ...} hash.
+    def execute(name, args = {}, timeout_seconds: nil, cancel_signal: nil, **extra_args)
       tool = get(name)
       return { error: "Unknown tool: #{name}" } unless tool
 
@@ -70,17 +71,25 @@ module DebugAgent
       end
 
       args = {} unless args.is_a?(Hash)
+      args = args.merge(extra_args) unless extra_args.empty?
       missing = missing_required_params(tool, args)
       unless missing.empty?
         return { error: "#{missing.join(', ')} #{missing.length == 1 ? 'is' : 'are'} required" }
       end
 
+      limit = resolve_timeout(tool, timeout_seconds)
+      sym_args = args.transform_keys(&:to_sym)
+
       result =
         begin
-          # The engine hands over parsed JSON, whose keys are Strings; tools declare
-          # keyword parameters, so symbolize first or every parameterised tool fails with
-          # "unknown keyword" when called from the LLM path.
-          tool.func.call(**args.transform_keys(&:to_sym))
+          ToolTimeout.run_in_tool_pool(name, timeout_seconds: limit, cancel_signal: cancel_signal) do |_ctx|
+            # The engine hands over parsed JSON, whose keys are Strings; tools declare
+            # keyword parameters, so symbolize first or every parameterised tool fails with
+            # "unknown keyword" when called from the LLM path.
+            tool.func.call(**sym_args)
+          end
+        rescue ToolTimeout::ToolTimeoutError, ToolTimeout::ToolSaturatedError => e
+          { error: e.message }
         rescue => e
           { error: e.message }
         end
@@ -101,6 +110,18 @@ module DebugAgent
     end
 
     private
+
+    def resolve_timeout(tool, override_seconds)
+      if !override_seconds.nil?
+        val = override_seconds.to_f
+        return val if val.finite? && val > 0.0
+      end
+      if tool.timeout_seconds
+        val = tool.timeout_seconds.to_f
+        return val if val.finite? && val > 0.0
+      end
+      DebugAgent.default_tool_timeout_seconds
+    end
 
     def current_cache_key_locked
       [@version, DebugAgent.mutating_tools_allowed?, @tools.size]
@@ -208,14 +229,24 @@ module DebugAgent
     # default) are validated before the block runs.
     #
     #   DebugAgent.register_tool('purge_tmp', 'Remove tmp files', mutating: true) { ... }
-    def register_tool(name, description, params = nil, mutating: false, **extra_params, &block)
-      REGISTRY.register(build_tool(name, description, params, extra_params, mutating, block))
+    def register_tool(name, description, params = nil, mutating: false, timeout_seconds: nil, **extra_params, &block)
+      REGISTRY.register(build_tool(name, description, params, extra_params, mutating, timeout_seconds, block))
     end
 
     # Registers a tool with side effects (GC, log level, cache clears,
     # non-safe HTTP to the host app) - see ToolDefinition.mutating.
-    def mutating_tool(name, description, params = nil, **extra_params, &block)
-      REGISTRY.register(build_tool(name, description, params, extra_params, true, block))
+    def mutating_tool(name, description, params = nil, timeout_seconds: nil, **extra_params, &block)
+      REGISTRY.register(build_tool(name, description, params, extra_params, true, timeout_seconds, block))
+    end
+
+    # Sets the default per-tool timeout in seconds (nil restores env/30s fallback).
+    def set_default_tool_timeout(seconds)
+      @default_tool_timeout_seconds = seconds.nil? ? nil : ToolTimeout.parse_timeout_seconds(seconds)
+    end
+
+    # Effective default per-tool timeout in seconds.
+    def default_tool_timeout_seconds
+      @default_tool_timeout_seconds || ToolTimeout.tool_timeout_from_env
     end
 
     # Enables or disables mutating tools for the global registry.
@@ -235,14 +266,15 @@ module DebugAgent
 
     private
 
-    def build_tool(name, description, params, extra_params, mutating, block)
+    def build_tool(name, description, params, extra_params, mutating, timeout_seconds, block)
       params = (params || {}).merge(extra_params || {})
       ToolDefinition.new(
         name: name,
         description: description,
         func: callable_from_block(name, block),
         params: params,
-        mutating: mutating ? true : false
+        mutating: mutating ? true : false,
+        timeout_seconds: timeout_seconds
       )
     end
 

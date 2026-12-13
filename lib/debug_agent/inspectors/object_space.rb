@@ -48,11 +48,19 @@ module DebugAgent
     { error: e.message }
   end
 
+  MAX_OBJECT_COUNT_TOP_N = 200
+
   register_tool('get_object_count_by_class',
-                'Get top N classes by instance count using ObjectSpace.each_object') do |top_n: 20|
+                'Get top N classes by instance count using ObjectSpace.each_object (top_n clamped to 1-200)') do |top_n: 20|
+    limit = ToolTimeout.clamp_int(top_n, 1, MAX_OBJECT_COUNT_TOP_N, 20)
     counts = Hash.new(0)
+    ctx = ToolTimeout.current_context
+    scanned = 0
 
     ObjectSpace.each_object do |obj|
+      scanned += 1
+      break if (scanned % 10_000).zero? && ctx&.cancelled?
+
       begin
         klass = obj.class
         name = klass.name || klass.to_s
@@ -61,7 +69,7 @@ module DebugAgent
       end
     end
 
-    top = counts.sort_by { |_, v| -v }.first(top_n)
+    top = counts.sort_by { |_, v| -v }.first(limit)
 
     {
       total_classes: counts.size,

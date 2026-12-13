@@ -176,7 +176,7 @@ module DebugAgent
     # ActiveRecord::SessionStore
     if store.respond_to?(:all)
       begin
-        sessions = store.all.to_a
+        sessions = ToolTimeout.run_io(5.0, label: "session store '#{store_name}'") { store.all.to_a }
         info[:session_count] = sessions.size
         info[:sessions] = sessions.first(20).map do |sess|
           sess_data = begin

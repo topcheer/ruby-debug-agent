@@ -7,68 +7,73 @@ module DebugAgent
   @cpu_profile_running = false
   @cpu_profile_lock = Mutex.new
 
+  MAX_CPU_PROFILE_DURATION_SECONDS = 60
+  MAX_TOP_FUNCTIONS_LIMIT = 200
+
   class << self
     attr_reader :cpu_profile_data, :cpu_profile_running
   end
 
   register_tool('start_cpu_profile',
-                'Start CPU profiling for a given duration. Uses stackprof if available, ' \
+                'Start CPU profiling for a given duration (1-60s). Uses stackprof if available, ' \
                 'otherwise falls back to a sampling profiler. Auto-stops after duration.',
-                duration_seconds: { type: 'integer', description: 'Profile duration in seconds', required: false }) do |duration_seconds: 10|
-    duration = duration_seconds.to_i
-    duration = 10 if duration <= 0
+                duration_seconds: { type: 'integer', description: 'Profile duration in seconds (1-60, default 10)', required: false },
+                timeout_seconds: 90) do |duration_seconds: 10|
+    duration = ToolTimeout.clamp_int(duration_seconds, 1, MAX_CPU_PROFILE_DURATION_SECONDS, 10)
 
+    started_here = false
     @cpu_profile_lock.synchronize do
       next { error: 'CPU profile already running' } if @cpu_profile_running
       @cpu_profile_running = true
       @cpu_profile_data = nil
+      started_here = true
     end
 
-    if defined?(::StackProf)
-      # StackProf path: block-based profiling
-      StackProf.run(mode: :cpu, interval: 1000) do
-        sleep(duration)
-      end
-      @cpu_profile_lock.synchronize { @cpu_profile_running = false }
-      raw = StackProf.results
-      @cpu_profile_data = parse_stackprof(raw) if raw
-      {
-        status: 'completed',
-        backend: 'stackprof',
-        duration_seconds: duration,
-        samples: raw ? raw[:samples] : 0
-      }
-    else
-      # Fallback: sampling profiler using caller stacks
-      samples = Hash.new(0)
-      total_samples = 0
-      sample_lock = Mutex.new
-      end_time = Time.now + duration
+    begin
+      if defined?(::StackProf)
+        # StackProf path: block-based profiling with cooperative sleep
+        StackProf.run(mode: :cpu, interval: 1000) do
+          ToolTimeout.cooperative_sleep(duration)
+        end
+        raw = StackProf.results
+        @cpu_profile_data = parse_stackprof(raw) if raw
+        {
+          status: 'completed',
+          backend: 'stackprof',
+          duration_seconds: duration,
+          samples: raw ? raw[:samples] : 0
+        }
+      else
+        # Fallback: sampling profiler using caller stacks (cooperative with ToolContext)
+        samples = Hash.new(0)
+        total_samples = 0
+        end_time = Process.clock_gettime(Process::CLOCK_MONOTONIC) + duration
+        ctx = ToolTimeout.current_context
 
-      sampler = Thread.new do
-        while Time.now < end_time && @cpu_profile_running
+        while Process.clock_gettime(Process::CLOCK_MONOTONIC) < end_time && @cpu_profile_running
+          break if ctx&.cancelled?
+
           stack = caller(2)&.join("\n")
-          sample_lock.synchronize do
+          if stack
             samples[stack] += 1
             total_samples += 1
-          end if stack
-          sleep(0.001)
+          end
+          break if ToolTimeout.cooperative_sleep(0.01)
         end
-      end
 
-      sampler.join
-      @cpu_profile_lock.synchronize { @cpu_profile_running = false }
-      @cpu_profile_data = parse_call_samples(samples, total_samples)
-      {
-        status: 'completed',
-        backend: 'sampling',
-        duration_seconds: duration,
-        total_samples: total_samples,
-        unique_stacks: samples.size
-      }
+        @cpu_profile_data = parse_call_samples(samples, total_samples)
+        {
+          status: 'completed',
+          backend: 'sampling',
+          duration_seconds: duration,
+          total_samples: total_samples,
+          unique_stacks: samples.size
+        }
+      end
+    ensure
+      @cpu_profile_lock.synchronize { @cpu_profile_running = false } if started_here
     end
   rescue => e
-    @cpu_profile_running = false
     { error: e.message }
   end
 
@@ -99,7 +104,8 @@ module DebugAgent
     funcs = (@cpu_profile_data[:functions] || []).dup
     sort_key = %w[self_time total_time calls].include?(sort_by.to_s) ? sort_by.to_sym : :self_time
     funcs.sort_by! { |f| -f[sort_key].to_f }
-    top = funcs.first(limit.to_i > 0 ? limit.to_i : 20)
+    clamped = ToolTimeout.clamp_int(limit, 1, MAX_TOP_FUNCTIONS_LIMIT, 20)
+    top = funcs.first(clamped)
 
     {
       sort_by: sort_key,

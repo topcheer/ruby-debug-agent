@@ -2,12 +2,14 @@ require 'etc'
 
 module DebugAgent
   register_tool('get_system_info', 'Get system info: hostname, CPU, memory, load') do
+    out, _err = ToolTimeout.run_subprocess(['ps', '-e'], timeout: 5.0)
+    proc_count = out ? out.lines.size : nil
     {
       hostname: Socket.gethostname,
       os: RUBY_PLATFORM,
       cpu_count: Etc.nprocessors,
       ruby_version: RUBY_VERSION,
-      process_count: `ps aux | wc -l`.strip.to_i
+      process_count: proc_count
     }
   end
 
@@ -20,8 +22,11 @@ module DebugAgent
         used_pct: ((1 - stat.blocks_available.to_f / stat.blocks) * 100).round(1)
       }
     else
-      # Fallback: use df
-      output = `df -k .`.split("\n").last.split
+      # Fallback: use df with hard timeout and process reaping
+      out, err = ToolTimeout.run_subprocess(['df', '-k', '.'], timeout: 5.0)
+      next { error: err || 'df produced no output' } unless out && !out.strip.empty?
+
+      output = out.split("\n").last.to_s.split
       total = output[1].to_i / 1024 / 1024.0
       free = output[3].to_i / 1024 / 1024.0
       {
@@ -47,7 +52,8 @@ module DebugAgent
   end
 
   register_tool('get_process_info', 'Get process info: PID, CPU time, user') do
-    rss = `ps -o rss= -p #{Process.pid}`.to_i
+    out, _err = ToolTimeout.run_subprocess(['ps', '-o', 'rss=', '-p', Process.pid.to_s], timeout: 5.0)
+    rss = out.to_i
     {
       pid: Process.pid,
       ppid: Process.ppid,

@@ -118,6 +118,10 @@ module DebugAgent
 
   mutating_tool('force_gc',
                'Trigger a full garbage collection (GC.start with full_mark) and show before/after comparison') do
+    if (cooldown_err = check_gc_cooldown(:force_gc))
+      next { error: cooldown_err }
+    end
+
     before_stats = GC.stat
     before_objects = ObjectSpace.count_objects.values.sum
 

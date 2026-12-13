@@ -31,15 +31,18 @@ module DebugAgent
                   end
         return nil unless flipper
 
-        flags = []
-        flipper.features.each do |feature|
-          state = feature.state
-          flags << {
-            name: feature.key,
-            enabled: state == :on,
-            variant: feature.enabled? ? 'enabled' : 'disabled',
-            source: 'flipper'
-          }
+        flags = ToolTimeout.run_io(5.0, label: 'Flipper features') do
+          list = []
+          flipper.features.each do |feature|
+            state = feature.state
+            list << {
+              name: feature.key,
+              enabled: state == :on,
+              variant: feature.enabled? ? 'enabled' : 'disabled',
+              source: 'flipper'
+            }
+          end
+          list
         end
         flags
       rescue
@@ -57,17 +60,19 @@ module DebugAgent
             end
         return nil unless r
 
-        # Rollout stores features internally
-        flags = []
-        if r.respond_to?(:features)
-          r.features.each do |name|
-            flags << {
-              name: name.to_s,
-              enabled: r.active?(name),
-              variant: nil,
-              source: 'rollout'
-            }
+        flags = ToolTimeout.run_io(5.0, label: 'Rollout features') do
+          list = []
+          if r.respond_to?(:features)
+            r.features.each do |name|
+              list << {
+                name: name.to_s,
+                enabled: r.active?(name),
+                variant: nil,
+                source: 'rollout'
+              }
+            end
           end
+          list
         end
         flags
       rescue

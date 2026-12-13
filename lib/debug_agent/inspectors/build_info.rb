@@ -26,7 +26,8 @@ module DebugAgent
   register_tool('get_deployment_info',
                 'Get deployment info: hostname, PID, uptime, container detection, ' \
                 'APP_ENV, Rails env') do
-    rss = `ps -o rss= -p #{Process.pid}`.to_i
+    out, _err = ToolTimeout.run_subprocess(['ps', '-o', 'rss=', '-p', Process.pid.to_s], timeout: 5.0)
+    rss = out.to_i
     uptime_seconds = Time.now - DebugAgent::PROCESS_START_TIME
 
     container_detected = File.exist?('/.dockerenv')

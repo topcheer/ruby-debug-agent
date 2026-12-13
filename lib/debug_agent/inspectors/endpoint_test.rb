@@ -7,6 +7,12 @@ module DebugAgent
   @tested_routes = []
   @tested_routes_lock = Mutex.new
 
+  ENDPOINT_CONNECT_TIMEOUT_SECONDS = 5
+  ENDPOINT_READ_TIMEOUT_SECONDS = 10
+  ENDPOINT_TOTAL_TIMEOUT_SECONDS = 15.0
+  MAX_BATCH_TESTS = 20
+  BATCH_TOTAL_BUDGET_SECONDS = 25.0
+
   class << self
     attr_reader :tested_routes
 
@@ -66,8 +72,9 @@ module DebugAgent
       # control characters).
       uri = URI("http://#{host}:#{port}#{path}")
       http = Net::HTTP.new(uri.host, uri.port)
-      http.read_timeout = 30
-      http.open_timeout = 10
+      http.open_timeout = ENDPOINT_CONNECT_TIMEOUT_SECONDS
+      http.read_timeout = ENDPOINT_READ_TIMEOUT_SECONDS
+      http.write_timeout = ENDPOINT_READ_TIMEOUT_SECONDS if http.respond_to?(:write_timeout=)
 
       request_method = Net::HTTP.const_get(method.capitalize)
       req = request_method.new(uri.request_uri)
@@ -84,7 +91,9 @@ module DebugAgent
       end
 
       start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      response = http.request(req)
+      response = ToolTimeout.run_io(ENDPOINT_TOTAL_TIMEOUT_SECONDS, label: "HTTP #{method} #{path}") do
+        http.request(req)
+      end
       duration = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000).round(2)
 
       resp_body = response.body
@@ -167,12 +176,20 @@ module DebugAgent
       next { error: 'tests must be an array of test objects' }
     end
 
-    results = tests.map do |test|
+    capped_tests = tests.first(MAX_BATCH_TESTS)
+    batch_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + BATCH_TOTAL_BUDGET_SECONDS
+    ctx = ToolTimeout.current_context
+
+    results = capped_tests.map do |test|
       test = test.is_a?(Hash) ? test : {}
       method = (test['method'] || test[:method] || 'GET').to_s.upcase
       path = test['path'] || test[:path]
       headers = test['headers'] || test[:headers]
       body = test['body'] || test[:body]
+
+      if ctx&.cancelled? || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= batch_deadline
+        next { method: method, path: path || '(missing)', error: "batch test budget exceeded (#{BATCH_TOTAL_BUDGET_SECONDS.to_i}s)", passed: false }
+      end
 
       unless path
         next { method: method, path: '(missing)', error: 'Missing required field: path' }

@@ -15,7 +15,8 @@ module DebugAgent
                 'GC stats, object count, DB pool stats, cache stats, error count. Returns snapshot ID.') do
     gc = GC.stat
     obj_counts = ObjectSpace.count_objects
-    rss = `ps -o rss= -p #{Process.pid}`.to_i
+    out, _err = ToolTimeout.run_subprocess(['ps', '-o', 'rss=', '-p', Process.pid.to_s], timeout: 5.0)
+    rss = out.to_i
 
     metrics = {
       taken_at: Time.now,

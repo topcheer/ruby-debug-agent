@@ -4,6 +4,7 @@ module DebugAgent
   #
   #   DebugAgent.register_health_check(:database) { { status: 'UP' } }
   @health_checks = {}
+  HEALTH_CHECK_TIMEOUT_SECONDS = 5.0
 
   class << self
     attr_reader :health_checks
@@ -29,9 +30,11 @@ module DebugAgent
 
     health_checks.each do |check_name, block|
       begin
-        result = block.call
+        result = ToolTimeout.run_io(HEALTH_CHECK_TIMEOUT_SECONDS, label: "health check '#{check_name}'") do
+          block.call
+        end
         status = result.is_a?(Hash) ? (result[:status] || result['status'] || 'UP').to_s.upcase : 'UP'
-        results[check_name] = result.merge(status: status, latency_ms: nil)
+        results[check_name] = result.is_a?(Hash) ? result.merge(status: status, latency_ms: nil) : { status: status, latency_ms: nil }
 
         case status
         when 'UP' then up += 1
@@ -80,7 +83,9 @@ module DebugAgent
     3.times do
       start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       begin
-        result = block.call
+        result = ToolTimeout.run_io(HEALTH_CHECK_TIMEOUT_SECONDS, label: "health check '#{key}'") do
+          block.call
+        end
         elapsed = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000.0).round(2)
         status = result.is_a?(Hash) ? (result[:status] || result['status'] || 'UP').to_s.upcase : 'UP'
         samples << { status: status, latency_ms: elapsed, detail: result }

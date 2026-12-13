@@ -30,6 +30,8 @@ module DebugAgent
     { error: e.message }
   end
 
+  RAILS_DB_TIMEOUT_SECONDS = 10.0
+
   register_tool('get_rails_models',
                 'List ActiveRecord models: class name, table name, columns ' \
                 '(iterates ActiveRecord::Base.descendants)') do
@@ -37,60 +39,65 @@ module DebugAgent
       return { error: 'ActiveRecord is not loaded (ActiveRecord::Base not found)' }
     end
 
-    models = ::ActiveRecord::Base.descendants.map do |model|
-      inspect_model = lambda do
-        columns =
-          begin
-            if model.table_exists?
-              model.columns.map do |col|
-                {
-                  name: col.name,
-                  type: col.sql_type_metadata&.type.to_s,
-                  sql_type: col.sql_type_metadata&.sql_type.to_s,
-                  null: col.null,
-                  default: col.default,
-                  primary: col.name == model.primary_key
-                }
+    ctx = ToolTimeout.current_context
+    models = ToolTimeout.run_io(RAILS_DB_TIMEOUT_SECONDS, label: 'ActiveRecord models inspection') do
+      ::ActiveRecord::Base.descendants.map do |model|
+        break [] if ctx&.cancelled?
+
+        inspect_model = lambda do
+          columns =
+            begin
+              if model.table_exists?
+                model.columns.map do |col|
+                  {
+                    name: col.name,
+                    type: col.sql_type_metadata&.type.to_s,
+                    sql_type: col.sql_type_metadata&.sql_type.to_s,
+                    null: col.null,
+                    default: col.default,
+                    primary: col.name == model.primary_key
+                  }
+                end
+              else
+                []
               end
-            else
-              []
+            rescue => e
+              [{ error: e.message }]
             end
-          rescue => e
-            [{ error: e.message }]
+
+          table_name = begin
+            model.table_name
+          rescue
+            nil
           end
 
-        table_name = begin
-          model.table_name
-        rescue
-          nil
+          table_exists = begin
+            model.table_exists?
+          rescue
+            false
+          end
+
+          {
+            class_name: model.name,
+            table_name: table_name,
+            table_exists: table_exists,
+            column_count: columns.size,
+            columns: columns
+          }
         end
 
-        table_exists = begin
-          model.table_exists?
-        rescue
-          false
+        pool =
+          if model.respond_to?(:connection_pool)
+            model.connection_pool
+          elsif ::ActiveRecord::Base.respond_to?(:connection_pool)
+            ::ActiveRecord::Base.connection_pool
+          end
+
+        if pool && pool.respond_to?(:with_connection)
+          pool.with_connection { inspect_model.call }
+        else
+          inspect_model.call
         end
-
-        {
-          class_name: model.name,
-          table_name: table_name,
-          table_exists: table_exists,
-          column_count: columns.size,
-          columns: columns
-        }
-      end
-
-      pool =
-        if model.respond_to?(:connection_pool)
-          model.connection_pool
-        elsif ::ActiveRecord::Base.respond_to?(:connection_pool)
-          ::ActiveRecord::Base.connection_pool
-        end
-
-      if pool && pool.respond_to?(:with_connection)
-        pool.with_connection { inspect_model.call }
-      else
-        inspect_model.call
       end
     end
 
@@ -109,10 +116,13 @@ module DebugAgent
       return { error: 'ActiveRecord is not loaded (ActiveRecord::Base not found)' }
     end
 
+    ctx = ToolTimeout.current_context
     inspect_schema = lambda do |connection|
       tables = connection.tables
 
       tables.map do |table|
+        break [] if ctx&.cancelled?
+
         columns =
           begin
             connection.columns(table).map do |col|
@@ -136,12 +146,13 @@ module DebugAgent
       end
     end
 
-    schema =
+    schema = ToolTimeout.run_io(RAILS_DB_TIMEOUT_SECONDS, label: 'ActiveRecord schema inspection') do
       if ::ActiveRecord::Base.respond_to?(:connection_pool)
         ::ActiveRecord::Base.connection_pool.with_connection(&inspect_schema)
       else
         inspect_schema.call(::ActiveRecord::Base.connection)
       end
+    end
 
     {
       total_tables: schema.size,

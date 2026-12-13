@@ -497,8 +497,23 @@ end
 | `DEBUG_AGENT_MAX_BODY_BYTES` | `1048576` | Request body limit for POST endpoints (413 beyond) |
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
 | `DEBUG_AGENT_TRUSTED_PROXIES` | *(empty)* | Comma-separated IP addresses or CIDRs of reverse proxies whose `X-Forwarded-For` header is trusted (loopback and private networks are trusted by default). When deployed behind a public reverse proxy, add its IP/CIDR here or all clients share one rate-limit bucket |
+| `DEBUG_AGENT_TOOL_TIMEOUT_SECONDS` | `30` | Default per-tool execution deadline in seconds (`{"error": "tool '<name>' timed out after <N> seconds"}`); tools may declare their own limits (e.g. `take_heap_snapshot`: 120s, `start_cpu_profile`: 90s) |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `force_gc`, `set_log_level`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history, any other value outside 1..3600 falls back to `10` |
+
+### Tool timeouts, parameter caps, and concurrency
+
+- **Registry backstop**: every tool invocation runs on a bounded, reusable worker pool (max 16 workers) with a hard deadline (`DEBUG_AGENT_TOOL_TIMEOUT_SECONDS`, default `30`s; `take_heap_snapshot` declares `120`s, `start_cpu_profile` declares `90`s). Exceeding the deadline returns `{"error": "tool '<name>' timed out after <N> seconds"}` without holding up the conversation or growing threads without bound; once all worker slots are occupied by stuck tools, additional calls are cleanly rejected.
+- **In-tool timeouts & clamped parameters**:
+  - `test_endpoint` / `batch_test_endpoints`: 5s connect, 10s read/write, 15s total per request; batch capped at 20 entries and 25s total budget.
+  - `start_cpu_profile`: `duration_seconds` clamped to `1..60`; `get_top_functions`: `limit` clamped to `1..200`.
+  - `get_redis_latency`: `samples` clamped to `1..50`; Redis/Sidekiq/ActiveRecord/migration I/O capped at 10s (ping 5s).
+  - `get_sidekiq_retries`: `sample_size` clamped to `1..100`.
+  - `get_health_status` / `get_health_detail`: each host health-check callback capped at 5s.
+  - `get_object_count_by_class`: `top_n` clamped to `1..200`.
+  - `trigger_gc` / `force_gc`: mutating-tool gate plus 10s per-tool cooldown.
+  - Subprocess helpers (`ps`, `df`, `netstat`): hard timeout (5s / 2s) with process termination and reaping.
+- **Concurrency**: when the model requests multiple tool calls in a single turn, contiguous read-only calls run concurrently (up to 4 in parallel) with results returned in original call order; mutating tool calls always execute strictly serially.
 
 ### Secret redaction (always on)
 

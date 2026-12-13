@@ -69,6 +69,8 @@ module DebugAgent
   #                          and private networks) whose X-Forwarded-For headers
   #                          are trusted when resolving the client IP for rate
   #                          limiting (DEBUG_AGENT_TRUSTED_PROXIES).
+  #   tool_timeout_seconds   Default per-tool execution deadline in seconds
+  #                          (DEBUG_AGENT_TOOL_TIMEOUT_SECONDS, default 30.0).
   #
   # Every field is optional: a nil value falls back to DEFAULTS.
   Config = Struct.new(
@@ -77,6 +79,7 @@ module DebugAgent
     :max_history_messages, :max_body_bytes, :rate_limit_per_minute,
     :allow_mutating_tools, :metrics_interval_seconds,
     :runtime_toggle, :enabled_file, :trusted_proxies,
+    :tool_timeout_seconds,
     keyword_init: true
   ) do
     def self.from_env
@@ -95,6 +98,7 @@ module DebugAgent
         runtime_toggle: env_bool('DEBUG_AGENT_RUNTIME_TOGGLE', false),
         enabled_file: ENV.fetch('DEBUG_AGENT_ENABLED_FILE', '').to_s.strip,
         trusted_proxies: env_list('DEBUG_AGENT_TRUSTED_PROXIES'),
+        tool_timeout_seconds: ToolTimeout.tool_timeout_from_env,
         llm: LLMConfig.new.defaults!
       )
     end
@@ -148,6 +152,10 @@ module DebugAgent
       self.trusted_proxies = Config.normalize_string_list(self.trusted_proxies)
       @parsed_trusted_proxies_src = self.trusted_proxies
       @parsed_trusted_proxies = ClientIP.parse_trusted_proxies(self.trusted_proxies)
+      self.tool_timeout_seconds = ToolTimeout.parse_timeout_seconds(
+        self.tool_timeout_seconds,
+        ToolTimeout::DEFAULT_TOOL_TIMEOUT_SECONDS
+      )
       self.llm = LLMConfig.new.defaults! if self.llm.nil?
     end
 
@@ -192,6 +200,7 @@ module DebugAgent
     metrics_interval_seconds: 10,
     runtime_toggle: false,
     enabled_file: '',
-    trusted_proxies: [].freeze
+    trusted_proxies: [].freeze,
+    tool_timeout_seconds: ToolTimeout::DEFAULT_TOOL_TIMEOUT_SECONDS
   }.freeze
 end

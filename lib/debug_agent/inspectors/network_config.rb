@@ -246,15 +246,15 @@ module DebugAgent
       end
 
       notes << 'Resolv.getaddresses consults /etc/hosts (Resolv::Hosts) before DNS, so names listed there resolve without a DNS query'
-      notes << "The lookup is bounded by Timeout.timeout(#{DNS_LOOKUP_TIMEOUT}); no connection is made to the resolved addresses"
+      notes << "The lookup is bounded to #{DNS_LOOKUP_TIMEOUT}s on the I/O worker pool; no connection is made to the resolved addresses"
 
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       error = nil
       ips = nil
       begin
-        ips = Timeout.timeout(DNS_LOOKUP_TIMEOUT) { ::Resolv.getaddresses(hostname) }
+        ips = ToolTimeout.run_io(DNS_LOOKUP_TIMEOUT, label: 'DNS resolution') { ::Resolv.getaddresses(hostname) }
         error = "No addresses found for #{hostname}" if ips.empty?
-      rescue Timeout::Error
+      rescue ToolTimeout::ToolTimeoutError
         error = "DNS resolution timed out after #{DNS_LOOKUP_TIMEOUT} seconds"
       rescue StandardError => e
         error = e.message

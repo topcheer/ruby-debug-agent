@@ -14,6 +14,7 @@ module DebugAgent
   #     }
   #   }
   @migration_provider = nil
+  MIGRATION_IO_TIMEOUT_SECONDS = 10.0
 
   class << self
     attr_accessor :migration_provider
@@ -23,9 +24,11 @@ module DebugAgent
     end
 
     def migration_data
-      # Custom provider takes precedence
+      # Custom provider takes precedence (bounded by in-tool timeout)
       if @migration_provider
-        result = @migration_provider.call
+        result = ToolTimeout.run_io(MIGRATION_IO_TIMEOUT_SECONDS, label: 'migration provider') do
+          @migration_provider.call
+        end
         return result if result.is_a?(Hash)
       end
 
@@ -50,12 +53,13 @@ module DebugAgent
           [current, applied]
         end
 
-        current, applied =
+        current, applied = ToolTimeout.run_io(MIGRATION_IO_TIMEOUT_SECONDS, label: 'ActiveRecord migration query') do
           if defined?(::ActiveRecord::Base) && ::ActiveRecord::Base.respond_to?(:connection_pool)
             ::ActiveRecord::Base.connection_pool.with_connection { query_migrations.call }
           else
             query_migrations.call
           end
+        end
 
         # Get pending from migration files
         pending = []

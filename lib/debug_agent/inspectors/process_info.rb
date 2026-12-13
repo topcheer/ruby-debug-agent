@@ -3,7 +3,8 @@ require 'etc'
 module DebugAgent
   register_tool('get_process_info',
                 'Get process info: PID, PPID, platform, Ruby version, uptime') do
-    rss = `ps -o rss= -p #{Process.pid}`.to_i
+    out, _err = ToolTimeout.run_subprocess(['ps', '-o', 'rss=', '-p', Process.pid.to_s], timeout: 5.0)
+    rss = out.to_i
     start_time = DebugAgent::PROCESS_START_TIME
     uptime_seconds = Time.now - start_time
 
