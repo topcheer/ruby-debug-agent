@@ -498,7 +498,7 @@ end
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
 | `DEBUG_AGENT_TRUSTED_PROXIES` | *(empty)* | Comma-separated IP addresses or CIDRs of reverse proxies whose `X-Forwarded-For` header is trusted (loopback and private networks are trusted by default). When deployed behind a public reverse proxy, add its IP/CIDR here or all clients share one rate-limit bucket |
 | `DEBUG_AGENT_TOOL_TIMEOUT_SECONDS` | `30` | Default per-tool execution deadline in seconds (`{"error": "tool '<name>' timed out after <N> seconds"}`); tools may declare their own limits (e.g. `take_heap_snapshot`: 120s, `start_cpu_profile`: 90s) |
-| `DEBUG_AGENT_TOOL_RESULT_MAX_CHARS` | `12000` | Maximum size of a tool result in characters, measured after redaction. Within the budget the result is returned exactly as serialized; over it the result is trimmed by shape and marked `"truncated": true` (see *Tool result budget*). Integers are clamped to 1000..100000; unset, empty or not an integer (floats included) means 12000 |
+| `DEBUG_AGENT_TOOL_RESULT_MAX_CHARS` | `12000` | Maximum size of a tool result in characters, measured after redaction. Within the budget the result is returned exactly as serialized; over it the result is trimmed by shape and marked `"truncated": true` (see *Tool result budget*). Integers are clamped to 1000..100000; the value must be exactly an optional sign followed by ASCII digits (`+500`, `0500`), anything else (unset, empty, surrounding whitespace, `1_000`, floats, non-ASCII digits) means 12000 |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `force_gc`, `set_log_level`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history, any other value outside 1..3600 falls back to `10` |
 
@@ -526,8 +526,8 @@ Every tool result (after secret redaction) is serialized and measured in charact
   - a string value longer than 2000 characters keeps its first 2000 characters followed by `… [truncated, total N chars]` (keys are never trimmed);
   - an object or array at depth 7 or deeper is replaced by `[object, depth limit]`.
 - **Top-level shapes**: an object gets `"truncated": true`; an array becomes `{"items": [...], "items_truncated": N, "truncated": true}` (`items_truncated` only when items were omitted); a string becomes `{"result": "…", "truncated": true}`. Numbers, booleans and `null` can never exceed the budget.
-- **Key collisions**: when trimming, the formatter's `truncated` / `<field>_truncated` values win over keys of the same name in the tool's own result.
-- **Fallback**: if nothing can be trimmed or the last round still does not fit, the result is `{"error": "result too large", "chars": N, "preview": "…"}` (the first 2000 characters, or `budget - 400` when the budget is below 2400), never a half JSON document.
+- **Key collisions**: when trimming, the formatter's `truncated` / `<field>_truncated` values win over keys of the same name in the tool's own result, whatever the key order.
+- **Fallback**: if nothing can be trimmed or the last round still does not fit (including when the wrapper of a top-level string does not fit), the result is `{"error": "result too large", "chars": N, "preview": "…"}` (the first 2000 characters, or `budget - 400` when the budget is below 2400; the preview is halved and rebuilt until the object fits if escaping expands it), never a half JSON document.
 
 The budget counts characters, not bytes, so multi-byte text is never split, and non-ASCII characters are sent unescaped. Trimming runs on every engine path that writes a tool result, including the concurrent read-only path.
 

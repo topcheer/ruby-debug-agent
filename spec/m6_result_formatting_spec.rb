@@ -30,17 +30,19 @@ RSpec.describe 'M6 tool result formatting (budget and shape-based trimming)' do
       with_env('DEBUG_AGENT_TOOL_RESULT_MAX_CHARS' => '   ') { expect(DebugAgent::Config.from_env.tool_result_max_chars).to eq(12_000) }
     end
 
-    it 'clamps integers to 1000..100000 (0 and negatives become 1000)' do
+    it 'clamps integers (optional sign + ASCII digits) to 1000..100000 (0 and negatives become 1000)' do
       { '100' => 1_000, '0' => 1_000, '-5' => 1_000, '999' => 1_000, '1000' => 1_000,
-        '5000' => 5_000, ' 7000 ' => 7_000, '100000' => 100_000, '100001' => 100_000, '999999' => 100_000 }.each do |raw, expected|
+        '5000' => 5_000, '100000' => 100_000, '100001' => 100_000, '999999' => 100_000,
+        '+500' => 1_000, '+7000' => 7_000, '0500' => 1_000, '0001000' => 1_000 }.each do |raw, expected|
         with_env('DEBUG_AGENT_TOOL_RESULT_MAX_CHARS' => raw) do
           expect(DebugAgent::Config.from_env.tool_result_max_chars).to eq(expected), "env #{raw.inspect}"
         end
       end
     end
 
-    it 'treats non-integers, floats included, as unset (12000)' do
-      %w[abc 1500.7 1e3 12.0 5,000].each do |raw|
+    it 'treats everything else as unset (12000): floats, surrounding whitespace, underscores, non-ASCII digits' do
+      ['abc', '1500.7', '1e3', '12.0', '5,000', ' 500 ', "500\n", '1_000', '++5', '--5', '+-5',
+       '\u0665\u0665\u0665', '\uFF11\uFF12\uFF13', ''].each do |raw|
         with_env('DEBUG_AGENT_TOOL_RESULT_MAX_CHARS' => raw) do
           expect(DebugAgent::Config.from_env.tool_result_max_chars).to eq(12_000), "env #{raw.inspect}"
         end
@@ -52,6 +54,9 @@ RSpec.describe 'M6 tool result formatting (budget and shape-based trimming)' do
       expect(hardening_config(tool_result_max_chars: 1_000_000).tool_result_max_chars).to eq(100_000)
       expect(hardening_config(tool_result_max_chars: nil).tool_result_max_chars).to eq(12_000)
       expect(hardening_config.tool_result_max_chars).to eq(12_000)
+      expect(hardening_config(tool_result_max_chars: '1500').tool_result_max_chars).to eq(1_500)
+      expect(hardening_config(tool_result_max_chars: '+500').tool_result_max_chars).to eq(1_000)
+      expect(hardening_config(tool_result_max_chars: ' 1500 ').tool_result_max_chars).to eq(12_000)
     end
 
     it 'is wired through Config into the engine like the M5 timeout setting' do
@@ -243,6 +248,17 @@ RSpec.describe 'M6 tool result formatting (budget and shape-based trimming)' do
       expect(out).to eq('result' => 'x' * 2000 + suffix(50_000), 'truncated' => true)
     end
 
+    it 'goes to the fallback when the result wrapper of a top-level string does not fit the budget' do
+      out_s = fmt('x' * 50_000, 1_000)
+      out = JSON.parse(out_s)
+
+      expect(out.keys).to eq(%w[error chars preview])
+      expect(out['error']).to eq('result too large')
+      expect(out['chars']).to eq(JSON.generate('x' * 50_000).length)
+      expect(out['preview']).to end_with(ELLIPSIS)
+      expect(out_s.length).to be <= 1_000
+    end
+
     it 'leaves top-level numbers, booleans and nil alone' do
       expect(fmt(42, 1_000)).to eq('42')
       expect(fmt(2.5, 1_000)).to eq('2.5')
@@ -279,11 +295,13 @@ RSpec.describe 'M6 tool result formatting (budget and shape-based trimming)' do
       expect(out_s.length).to be <= 1_000
     end
 
-    it 'shrinks the preview further when JSON escaping would push the fallback over the budget' do
+    it 'halves the preview until the fallback fits when JSON escaping expands it' do
       out_s = fmt('"' * 3000, 1_000)
       out = JSON.parse(out_s)
 
       expect(out.keys).to eq(%w[error chars preview])
+      # budget - 400 = 600 preview characters double under escaping; one halving (300) fits.
+      expect(out['preview'].length).to eq(301)
       expect(out['preview']).to end_with(ELLIPSIS)
       expect(out_s.length).to be <= 1_000
     end

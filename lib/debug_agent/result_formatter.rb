@@ -37,18 +37,24 @@ module DebugAgent
     FALLBACK_RESERVE = 400
     RESULT_TOO_LARGE = 'result too large'.freeze
 
+    # The environment value must be exactly an optional + or - followed by ASCII
+    # digits (no trimming; no underscores, floats, exponents or non-ASCII digits).
+    INTEGER_PATTERN = /\A[+-]?[0-9]+\z/.freeze
+
     module_function
 
     # Budget from DEBUG_AGENT_TOOL_RESULT_MAX_CHARS: unset, empty or not an
-    # integer (floats included) -> DEFAULT_BUDGET; integers are clamped to
-    # MIN_BUDGET..MAX_BUDGET (0 and negatives become MIN_BUDGET).
+    # integer (floats, surrounding whitespace, underscores and non-ASCII digits
+    # included) -> DEFAULT_BUDGET; integers (an optional sign + ASCII digits,
+    # e.g. "+500" or "0500") are clamped to MIN_BUDGET..MAX_BUDGET (0 and
+    # negatives become MIN_BUDGET). Integer objects are clamped the same way.
     def parse_budget(raw)
       number =
         if raw.is_a?(Integer)
           raw
         else
-          text = raw.to_s.strip
-          return DEFAULT_BUDGET if text.empty?
+          text = raw.to_s
+          return DEFAULT_BUDGET unless INTEGER_PATTERN.match?(text)
 
           Integer(text, 10)
         end
@@ -180,23 +186,20 @@ module DebugAgent
 
     def fallback_text(original, budget)
       preview_len = budget >= FALLBACK_FULL_PREVIEW_BUDGET ? FALLBACK_PREVIEW : budget - FALLBACK_RESERVE
-      preview_len = [preview_len, 0].max
-      preview = original[0, preview_len]
-      fallback = {
-        'error' => RESULT_TOO_LARGE,
-        'chars' => original.length,
-        'preview' => preview + ELLIPSIS
-      }
-      text = JSON.generate(fallback)
-      # JSON escaping of the preview (quotes, backslashes, control characters)
-      # can make it longer than its raw characters; shrink it until the fallback
-      # object itself honours the budget. The normal case never enters the loop.
-      while text.length > budget && preview_len > 0
-        preview_len = [preview_len - (text.length - budget) - 8, 0].max
-        fallback['preview'] = original[0, preview_len] + ELLIPSIS
+      # The fallback object itself must honour the budget: when JSON escaping
+      # expands the preview, halve its length and rebuild until it fits.
+      loop do
+        preview_len = [preview_len, 0].max
+        fallback = {
+          'error' => RESULT_TOO_LARGE,
+          'chars' => original.length,
+          'preview' => original[0, preview_len] + ELLIPSIS
+        }
         text = JSON.generate(fallback)
+        return text if text.length <= budget || preview_len.zero?
+
+        preview_len /= 2
       end
-      text
     end
   end
 end
