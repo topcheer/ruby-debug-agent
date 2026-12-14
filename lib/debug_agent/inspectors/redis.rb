@@ -149,35 +149,102 @@ module DebugAgent
     { error: e.message }
   end
 
+  # Whole measurement budget of get_redis_latency across every client (M8).
+  REDIS_LATENCY_BUDGET_SECONDS = 10.0
+
   register_tool('get_redis_latency',
-                'Measure Redis PING latency over 10 samples (min/avg/max in ms)') do |name: nil, samples: 10|
-    return { error: 'Redis is not loaded (redis gem not installed)' } unless defined?(::Redis)
-
-    _name, client = DebugAgent.with_redis(name)
-    return { error: 'No Redis clients registered. Call DebugAgent.register_redis_client(:name, client).' } unless client
-
-    samples = ToolTimeout.clamp_int(samples, 1, MAX_REDIS_LATENCY_SAMPLES, 10)
-
-    latencies = []
-    ctx = ToolTimeout.current_context
-    DebugAgent.with_redis_connection(client) do |redis_conn|
-      samples.times do
-        break if ctx&.cancelled?
-
-        start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        ToolTimeout.run_io(REDIS_PING_TIMEOUT_SECONDS, label: 'redis ping') { redis_conn.ping }
-        finish = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        latencies << ((finish - start) * 1000.0)
-      end
+                'Measure Redis PING latency per registered client (samples clamped to 1-50, default 10; ' \
+                'min/avg/max in ms, 10 s budget across every client)',
+                client_name: { type: 'string', description: 'Only this registered client (omitted: every registered client)', required: false },
+                name: { type: 'string', description: 'Same as client_name (kept for callers that used it)', required: false },
+                samples: { type: 'integer', description: 'PING samples per client (1 to 50, default 10)', required: false }) do |name: nil, samples: 10, client_name: nil|
+    selected = client_name || name
+    unless defined?(::Redis)
+      next {
+        client_count: 0,
+        clients: [],
+        samples: nil, min_ms: nil, avg_ms: nil, max_ms: nil, all_ms: nil,
+        message: 'Redis is not loaded (redis gem not installed); register a client with ' \
+                 'DebugAgent.register_redis_client(:name, client) once it is.',
+        error: 'Redis is not loaded (redis gem not installed)'
+      }
     end
-    next { error: 'Redis latency measurement cancelled before completing any sample' } if latencies.empty?
+    if redis_clients.empty?
+      next {
+        client_count: 0,
+        clients: [],
+        samples: nil, min_ms: nil, avg_ms: nil, max_ms: nil, all_ms: nil,
+        message: 'No Redis clients registered. Call DebugAgent.register_redis_client(:name, client).'
+      }
+    end
 
+    targets = selected ? { selected.to_s => redis_clients[selected.to_s] } : redis_clients
+    targets = targets.reject { |_, c| c.nil? }
+    if targets.empty?
+      next {
+        client_count: redis_clients.size,
+        clients: [],
+        samples: nil, min_ms: nil, avg_ms: nil, max_ms: nil, all_ms: nil,
+        message: "No Redis client registered under '#{selected}'. Registered: #{redis_clients.keys.join(', ')}"
+      }
+    end
+
+    n = ToolTimeout.clamp_int(samples, 1, MAX_REDIS_LATENCY_SAMPLES, 10)
+    ctx = ToolTimeout.current_context
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + REDIS_LATENCY_BUDGET_SECONDS
+
+    # One entry per client in the contract's shape (M8); a failed PING is
+    # counted, not fatal, so the other clients are still measured.
+    clients = targets.map do |client_name_, client|
+      latencies = []
+      failures = 0
+      last_error = nil
+      budget_exceeded = false
+      DebugAgent.with_redis_connection(client) do |redis_conn|
+        n.times do
+          if ctx&.cancelled? || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            budget_exceeded = true
+            break
+          end
+
+          start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          begin
+            ToolTimeout.run_io(REDIS_PING_TIMEOUT_SECONDS, label: "redis ping (#{client_name_})") { redis_conn.ping }
+            latencies << ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000.0)
+          rescue StandardError => e
+            failures += 1
+            last_error = e.message
+          end
+        end
+      end
+
+      {
+        name: client_name_,
+        samples: latencies.size,
+        successful_pings: latencies.size,
+        failed_pings: failures,
+        min_ms: latencies.empty? ? nil : latencies.min.round(3),
+        avg_ms: latencies.empty? ? nil : (latencies.sum / latencies.size).round(3),
+        max_ms: latencies.empty? ? nil : latencies.max.round(3),
+        all_ms: latencies.map { |l| l.round(3) },
+        error: last_error,
+        budget_exceeded: budget_exceeded
+      }
+    end
+
+    # The keys the tool always answered for the one client it measured stay,
+    # for the first measured client (K4).
+    first = clients.first
     {
-      samples: latencies.size,
-      min_ms: latencies.min.round(3),
-      avg_ms: (latencies.sum / latencies.size).round(3),
-      max_ms: latencies.max.round(3),
-      all_ms: latencies.map { |l| l.round(3) }
+      client_count: redis_clients.size,
+      clients: clients,
+      message: nil,
+      name: first[:name],
+      samples: first[:samples],
+      min_ms: first[:min_ms],
+      avg_ms: first[:avg_ms],
+      max_ms: first[:max_ms],
+      all_ms: first[:all_ms]
     }
   rescue => e
     { error: e.message }

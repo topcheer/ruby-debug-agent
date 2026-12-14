@@ -241,3 +241,67 @@ RSpec.describe 'M8 contract keys: get_cors_config' do
     expect { JSON.generate(res) }.not_to raise_error
   end
 end
+
+RSpec.describe 'M8 contract keys: get_redis_latency' do
+  include M8ContractHelpers
+
+  def fake_redis(fail_every: nil)
+    count = 0
+    client = Object.new
+    client.define_singleton_method(:ping) do
+      count += 1
+      raise 'connection refused' if fail_every && (count % fail_every).zero?
+
+      sleep(0.002)
+      'PONG'
+    end
+    client
+  end
+
+  after { DebugAgent.redis_clients.clear }
+
+  it 'answers every common key with nothing registered (K2, K10)' do
+    stub_const('Redis', Class.new)
+
+    res = execute_json('get_redis_latency')
+
+    expect(res).to include('client_count' => 0, 'clients' => [], 'samples' => nil, 'min_ms' => nil, 'avg_ms' => nil, 'max_ms' => nil, 'all_ms' => nil)
+    expect(res['message']).to include('DebugAgent.register_redis_client')
+  end
+
+  it 'measures every registered client and keeps the single-client keys for the first one' do
+    stub_const('Redis', Class.new)
+    DebugAgent.register_redis_client(:cache, fake_redis)
+    DebugAgent.register_redis_client(:queue, fake_redis(fail_every: 2))
+
+    res = execute_json('get_redis_latency', samples: 4)
+    cache = res['clients'].find { |c| c['name'] == 'cache' }
+    queue = res['clients'].find { |c| c['name'] == 'queue' }
+
+    expect(res).to include('client_count' => 2, 'message' => nil, 'samples' => 4)
+    expect(cache).to include('samples' => 4, 'successful_pings' => 4, 'failed_pings' => 0, 'error' => nil, 'budget_exceeded' => false)
+    expect(cache).to include('min_ms', 'avg_ms', 'max_ms', 'all_ms')
+    expect(cache['avg_ms']).to be_a(Float)
+    expect(queue).to include('samples' => 2, 'successful_pings' => 2, 'failed_pings' => 2, 'error' => 'connection refused')
+    # the keys the tool always answered for one client stay, for the first measured client
+    expect(res['all_ms']).to eq(cache['all_ms'])
+    expect(res['name']).to eq('cache')
+  end
+
+  it 'takes client_name next to name, and clamps samples' do
+    stub_const('Redis', Class.new)
+    DebugAgent.register_redis_client(:one, fake_redis)
+    DebugAgent.register_redis_client(:two, fake_redis)
+
+    expect(execute_json('get_redis_latency', client_name: 'two')['clients'].map { |c| c['name'] }).to eq(['two'])
+    expect(execute_json('get_redis_latency', name: 'one')['clients'].map { |c| c['name'] }).to eq(['one'])
+    missing = execute_json('get_redis_latency', client_name: 'nope')
+    expect(missing['clients']).to eq([])
+    expect(missing['message']).to include('nope')
+    expect(execute_json('get_redis_latency', samples: 500)['samples']).to eq(50)
+
+    schema = DebugAgent.registry.all_schemas.find { |s| s['function']['name'] == 'get_redis_latency' }['function']['parameters']
+    expect(schema['properties'].keys.sort).to eq(%w[client_name name samples])
+    expect(schema['required']).to eq([])
+  end
+end
