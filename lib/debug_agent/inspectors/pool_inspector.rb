@@ -338,12 +338,14 @@ module DebugAgent
   end
 
   register_tool('get_pool_wait_stats',
-                'Connection pool acquisition wait time statistics: how long threads wait ' \
-                'to acquire a database connection from the pool') do
+                'Connection pool acquisition wait time statistics: threads waiting now per pool, ' \
+                'plus the pool counters (checkout wait durations are not measured on Ruby)',
+                pool_name: { type: 'string', description: 'Only this registered pool (omitted: every pool, plus the ActiveRecord pool when loaded)', required: false }) do |pool_name: nil|
     all_pools = registered_pools.dup
-
-    # Auto-detect ActiveRecord pool
-    if defined?(::ActiveRecord::Base)
+    if pool_name
+      all_pools = all_pools.select { |name, _| name == pool_name.to_s }
+    elsif defined?(::ActiveRecord::Base)
+      # Auto-detect ActiveRecord pool
       begin
         all_pools['active_record_default'] = ::ActiveRecord::Base.connection_pool
       rescue
@@ -385,13 +387,38 @@ module DebugAgent
       stats[:threads_waiting_for_connection] = waiting_threads.size
       stats[:waiting_thread_ids] = waiting_threads.map(&:object_id)
 
+      # The contract's figures (M8): Ruby measures no checkout wait durations, so
+      # the wait-time keys are null and say so rather than making a number up.
+      stats[:sample_count] = 0
+      stats[:wait_count] = nil
+      stats[:avg_wait_ms] = nil
+      stats[:min_wait_ms] = nil
+      stats[:max_wait_ms] = nil
+      stats[:p95_wait_ms] = nil
+      stats[:timeout_count] = nil
+      stats[:threads_waiting] = waiting_threads.size
+      stats[:estimated] = false
+      stats[:message] = 'Checkout wait durations are not measured on Ruby: ' \
+                        'ActiveRecord reports the threads waiting now, not how long a checkout took.'
       stats
     end
 
+    message =
+      if all_pools.empty?
+        if pool_name
+          "No pool registered under '#{pool_name}'. Register one with DebugAgent.register_pool(:name, pool)."
+        else
+          'No connection pools to inspect. Load ActiveRecord or register a pool ' \
+          'with DebugAgent.register_pool(:name, pool).'
+        end
+      end
+
     {
+      pool_count: pool_stats.size,
+      pools: pool_stats,
+      message: message,
       total_pools: pool_stats.size,
-      total_waiting_threads: pool_stats.sum { |p| p[:threads_waiting_for_connection] || 0 },
-      pools: pool_stats
+      total_waiting_threads: pool_stats.sum { |p| p[:threads_waiting_for_connection] || 0 }
     }
   rescue => e
     { error: e.message }

@@ -89,3 +89,53 @@ RSpec.describe 'M8 contract keys: detect_pool_leaks' do
     expect(schema['required']).to eq([])
   end
 end
+
+RSpec.describe 'M8 contract keys: get_pool_wait_stats' do
+  include M8ContractHelpers
+
+  after { DebugAgent.registered_pools.clear; DebugAgent.pool_stats.clear }
+
+  it 'answers every common key with nothing registered (K2, K10)' do
+    res = execute_json('get_pool_wait_stats')
+
+    expect(res).to include('pool_count' => 0, 'pools' => [], 'total_pools' => 0, 'total_waiting_threads' => 0)
+    expect(res['message']).to include('DebugAgent.register_pool')
+    expect(res).not_to have_key('error')
+  end
+
+  it 'reports the contract figures per pool next to the existing counters' do
+    pool = fake_ar_pool([fake_adapter(in_use: false, idle_seconds: 0)],
+                        stats: { size: 5, busy: 0, dead: 0, idle: 5, waiting: 2 }, size: 5)
+    DebugAgent.register_pool('primary', pool)
+
+    res = execute_json('get_pool_wait_stats')
+    entry = res['pools'].find { |p| p['name'] == 'primary' }
+
+    expect(res['pool_count']).to eq(1)
+    expect(entry).to include('sample_count' => 0, 'wait_count' => nil, 'avg_wait_ms' => nil, 'min_wait_ms' => nil,
+                             'max_wait_ms' => nil, 'p95_wait_ms' => nil, 'timeout_count' => nil, 'estimated' => false)
+    expect(entry['threads_waiting']).to be_a(Integer)
+    expect(entry['message']).to include('not measured')
+    # the existing counters stay (K4)
+    expect(entry).to include('raw_stats', 'pool_size', 'threads_waiting_for_connection', 'waiting_thread_ids', 'class')
+    expect(entry['raw_stats']).to include('waiting' => 2)
+    expect(res['message']).to be_nil
+  end
+
+  it 'takes pool_name as a parameter' do
+    DebugAgent.register_pool('primary', fake_ar_pool([]))
+    DebugAgent.register_pool('other', fake_ar_pool([]))
+
+    only = execute_json('get_pool_wait_stats', pool_name: 'other')
+    expect(only['pools'].map { |p| p['name'] }).to eq(['other'])
+    expect(only['pool_count']).to eq(1)
+
+    missing = execute_json('get_pool_wait_stats', pool_name: 'nope')
+    expect(missing['pools']).to eq([])
+    expect(missing['message']).to include('nope')
+
+    schema = DebugAgent.registry.all_schemas.find { |s| s['function']['name'] == 'get_pool_wait_stats' }['function']['parameters']
+    expect(schema['properties'].keys).to eq(['pool_name'])
+    expect(schema['required']).to eq([])
+  end
+end
