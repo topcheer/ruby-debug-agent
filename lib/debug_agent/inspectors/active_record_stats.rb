@@ -116,16 +116,15 @@ module DebugAgent
     }
 
     # Best-effort: include query cache info without leaking a pooled connection.
+    # The connection is only ever taken through with_connection, which returns
+    # it on exit; Base.connection would pin it to the worker thread running
+    # the tool. Without the pool API the note is simply omitted.
     begin
       read_query_cache = lambda do |conn|
         result[:query_cache_enabled] = conn.query_cache_enabled if conn.respond_to?(:query_cache)
       end
 
-      if ::ActiveRecord::Base.respond_to?(:connection_pool)
-        ::ActiveRecord::Base.connection_pool.with_connection(&read_query_cache)
-      else
-        read_query_cache.call(::ActiveRecord::Base.connection)
-      end
+      ::ActiveRecord::Base.connection_pool.with_connection(&read_query_cache)
     rescue
       nil
     end

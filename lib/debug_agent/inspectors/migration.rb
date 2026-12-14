@@ -53,13 +53,19 @@ module DebugAgent
           [current, applied]
         end
 
-        current, applied = ToolTimeout.run_io(MIGRATION_IO_TIMEOUT_SECONDS, label: 'ActiveRecord migration query') do
+        # SchemaMigration queries through the thread's connection, which only
+        # with_connection returns; without the pool API nothing is queried rather
+        # than pinning a connection to the worker thread running the tool.
+        queried = ToolTimeout.run_io(MIGRATION_IO_TIMEOUT_SECONDS, label: 'ActiveRecord migration query') do
           if defined?(::ActiveRecord::Base) && ::ActiveRecord::Base.respond_to?(:connection_pool)
             ::ActiveRecord::Base.connection_pool.with_connection { query_migrations.call }
-          else
-            query_migrations.call
           end
         end
+
+        if queried.nil?
+          return { error: 'ActiveRecord migration query needs ActiveRecord::Base.connection_pool (with_connection) so the connection is returned' }
+        end
+        current, applied = queried
 
         # Get pending from migration files
         pending = []

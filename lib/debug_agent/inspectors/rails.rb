@@ -93,10 +93,20 @@ module DebugAgent
             ::ActiveRecord::Base.connection_pool
           end
 
+        # table_exists? / columns use the thread's connection, which only
+        # with_connection returns; without a pool the model is listed without
+        # column information instead of pinning a connection to this thread.
         if pool && pool.respond_to?(:with_connection)
           pool.with_connection { inspect_model.call }
         else
-          inspect_model.call
+          next {
+            class_name: model.name,
+            table_name: (model.table_name rescue nil),
+            table_exists: false,
+            column_count: 0,
+            columns: [],
+            note: 'no ActiveRecord connection pool available; columns were not inspected'
+          }
         end
       end
     end
@@ -146,12 +156,14 @@ module DebugAgent
       end
     end
 
+    # The schema is read through the pool's with_connection so the connection is
+    # returned afterwards; Base.connection would pin it to the worker thread.
+    unless ::ActiveRecord::Base.respond_to?(:connection_pool)
+      return { error: 'ActiveRecord schema inspection needs ActiveRecord::Base.connection_pool (with_connection) so the connection is returned' }
+    end
+
     schema = ToolTimeout.run_io(RAILS_DB_TIMEOUT_SECONDS, label: 'ActiveRecord schema inspection') do
-      if ::ActiveRecord::Base.respond_to?(:connection_pool)
-        ::ActiveRecord::Base.connection_pool.with_connection(&inspect_schema)
-      else
-        inspect_schema.call(::ActiveRecord::Base.connection)
-      end
+      ::ActiveRecord::Base.connection_pool.with_connection(&inspect_schema)
     end
 
     {
