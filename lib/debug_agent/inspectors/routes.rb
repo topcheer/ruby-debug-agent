@@ -48,7 +48,8 @@ module DebugAgent
   end
 
   register_tool('get_routes',
-                'Discover Sinatra/Rack/Rails routes from the running application') do
+                'Discover Sinatra/Rack/Rails routes from the running application',
+                framework: { type: 'string', description: 'Only this framework (sinatra or rails). Omitted: every framework', required: false }) do |framework: nil|
     routes = []
     app = DebugAgent.app
     application = DebugAgent.rails_application
@@ -57,8 +58,10 @@ module DebugAgent
     # application itself is enough to list routes.
     if app.nil? && application.nil?
       return {
-        total: 0,
+        framework: nil,
+        route_count: 0,
         routes: [],
+        total: 0,
         message: 'No application registered with DebugAgent. ' \
           'Ensure the middleware is properly installed.'
       }
@@ -76,8 +79,12 @@ module DebugAgent
                         else pattern.to_s
                         end
           routes << {
+            framework: 'sinatra',
             method: method.to_s.upcase,
+            methods: [method.to_s.upcase],
             pattern: pattern_str,
+            path: pattern_str,
+            name: nil,
             file: route[1],
             line: route[2]
           }
@@ -95,8 +102,12 @@ module DebugAgent
                         else pattern.to_s
                         end
           routes << {
+            framework: 'sinatra',
             method: method.to_s.upcase,
+            methods: [method.to_s.upcase],
             pattern: pattern_str,
+            path: pattern_str,
+            name: nil,
             file: route[1],
             line: route[2]
           }
@@ -108,18 +119,38 @@ module DebugAgent
     if routes.empty? && application
       application.routes.routes.each do |route|
         wrapper = DebugAgent.wrap_rails_route(route)
+        verb = DebugAgent.route_verb(wrapper).upcase
+        controller = DebugAgent.rails_route_target(wrapper, :controller)
+        action = DebugAgent.rails_route_target(wrapper, :action)
         routes << {
-          method: DebugAgent.route_verb(wrapper).upcase,
+          framework: 'rails',
+          method: verb,
+          methods: [verb],
           pattern: DebugAgent.rails_route_path(wrapper),
-          controller: DebugAgent.rails_route_target(wrapper, :controller),
-          action: DebugAgent.rails_route_target(wrapper, :action)
+          path: DebugAgent.rails_route_path(wrapper),
+          name: controller && action ? "#{controller}##{action}" : nil,
+          controller: controller,
+          action: action
         }
       end
     end
 
+    message = nil
+    if framework && !framework.to_s.empty?
+      wanted = framework.to_s.downcase
+      available = routes.map { |r| r[:framework] }.uniq
+      routes = routes.select { |r| r[:framework] == wanted }
+      message = "No #{wanted} routes found; the application reports #{available.join(', ')} routes." if routes.empty? && available.any?
+    end
+    message ||= 'No routes found in the application (no Sinatra or Rails routes discovered).' if routes.empty?
+
+    frameworks = routes.map { |r| r[:framework] }.uniq
     {
+      framework: frameworks.size == 1 ? frameworks.first : nil,
+      route_count: routes.size,
+      routes: routes,
       total: routes.size,
-      routes: routes
+      message: message
     }
   rescue => e
     { error: e.message, total: 0, routes: [] }

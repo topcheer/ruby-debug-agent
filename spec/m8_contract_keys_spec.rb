@@ -460,3 +460,45 @@ RSpec.describe 'M8 contract keys: get_config_sources' do
     expect(schema['required']).to eq([])
   end
 end
+
+RSpec.describe 'M8 contract keys: get_routes' do
+  include M8ContractHelpers
+
+  after { DebugAgent.app = nil }
+
+  it 'answers every common key with no application (K2, K10)' do
+    DebugAgent.app = nil
+    hide_const('Rails') if defined?(Rails)
+
+    res = execute_json('get_routes')
+
+    expect(res).to include('framework' => nil, 'route_count' => 0, 'routes' => [], 'total' => 0)
+    expect(res['message']).to match(/No application registered/)
+  end
+
+  it 'lists Sinatra routes with framework, path, methods and a null name, keeping the old keys' do
+    app_class = Class.new do
+      def self.routes
+        { get: [['/users/:id', 'app.rb', 10]], post: [['/users', 'app.rb', 11]] }
+      end
+    end
+    DebugAgent.app = app_class
+
+    res = execute_json('get_routes')
+
+    expect(res).to include('framework' => 'sinatra', 'route_count' => 2, 'total' => 2, 'message' => nil)
+    get = res['routes'].find { |r| r['methods'] == %w[GET] }
+    expect(get).to include('framework' => 'sinatra', 'path' => '/users/:id', 'methods' => %w[GET], 'name' => nil,
+                           'method' => 'GET', 'pattern' => '/users/:id', 'file' => 'app.rb', 'line' => 10)
+
+    only = execute_json('get_routes', framework: 'rails')
+    expect(only).to include('framework' => nil, 'route_count' => 0, 'routes' => [])
+    expect(only['message']).to include('rails')
+  end
+
+  it 'takes framework as a parameter' do
+    schema = DebugAgent.registry.all_schemas.find { |s| s['function']['name'] == 'get_routes' }['function']['parameters']
+    expect(schema['properties'].keys).to eq(['framework'])
+    expect(schema['required']).to eq([])
+  end
+end
