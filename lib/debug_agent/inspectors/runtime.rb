@@ -103,13 +103,117 @@ module DebugAgent
     }
   end
 
+  MAX_ALLOCATION_WINDOW_SECONDS = 30
+  MAX_ALLOCATION_TOP_N = 200
+  ALLOCATION_TRACING_NOTE = 'Allocation tracing slows every allocation down while it is on; ' \
+                            'it runs for the length of the window only and is switched off afterwards.'.freeze
+
+  # Live objects by class, from one walk of the heap.
+  def self.live_objects_by_class
+    counts = Hash.new(0)
+    ObjectSpace.each_object do |obj|
+      begin
+        klass = obj.class
+        counts[(klass.name || klass.to_s)] += 1
+      rescue StandardError
+        nil
+      end
+    end
+    counts
+  end
+
+  # Live objects by slot type (ObjectSpace.count_objects without TOTAL and FREE).
+  def self.live_object_count
+    counts = ObjectSpace.count_objects
+    counts.reject { |k, _| k == :TOTAL || k == :FREE }.values.sum
+  end
+
+  # Allocation sites of the objects that carry one (only objects allocated while
+  # tracing was on do), aggregated by file, line and class.
+  def self.allocation_sites(limit)
+    sites = Hash.new(0)
+    ObjectSpace.each_object do |obj|
+      begin
+        file = ObjectSpace.allocation_sourcefile(obj)
+        next if file.nil?
+
+        line = ObjectSpace.allocation_sourceline(obj)
+        klass = ObjectSpace.allocation_class_path(obj) || obj.class.name
+        sites[[file, line, klass]] += 1
+      rescue StandardError
+        nil
+      end
+    end
+    sites.sort_by { |_, count| -count }.first(limit).map do |(file, line, klass), count|
+      { file: file, line: line, class: klass, count: count }
+    end
+  end
+
   register_tool('get_object_allocations',
-                'Get top memory allocation sites using ObjectSpace tracing') do
-    # Snapshot current allocation statistics
-    stats = ObjectSpace.count_objects
+                'Measure object allocation over a window (window_seconds, 1-30): objects allocated during it, ' \
+                'how the live count per class moved, and, with trace_sites, where they were allocated',
+                window_seconds: { type: 'integer', description: 'Sampling window in seconds (1 to 30, default 5)', required: false },
+                top_n: { type: 'integer', description: 'Classes and sites to return (1 to 200, default 20)', required: false },
+                trace_sites: { type: 'boolean', description: 'Trace allocation sites during the window (slows allocation down for the window only)', required: false },
+                timeout_seconds: 60) do |window_seconds: 5, top_n: 20, trace_sites: false|
+    window = ToolTimeout.clamp_int(window_seconds, 1, MAX_ALLOCATION_WINDOW_SECONDS, 5)
+    limit = ToolTimeout.clamp_int(top_n, 1, MAX_ALLOCATION_TOP_N, 20)
+
+    before_allocated = GC.stat[:total_allocated_objects]
+    before_classes = live_objects_by_class
+
+    tracing_started = false
+    if trace_sites == true && defined?(::ObjectSpace) && ObjectSpace.respond_to?(:trace_object_allocations_start)
+      begin
+        ObjectSpace.trace_object_allocations_start
+        tracing_started = true
+      rescue StandardError
+        tracing_started = false
+      end
+    end
+
+    ToolTimeout.cooperative_sleep(window)
+
+    after_allocated = GC.stat[:total_allocated_objects]
+
+    # Off right after the window: the walks below allocate too (class names,
+    # hash entries) and must not be counted as allocation sites.
+    sites = nil
+    if tracing_started
+      begin
+        ObjectSpace.trace_object_allocations_stop
+      rescue StandardError
+        nil
+      end
+      sites = allocation_sites(limit)
+    end
+
+    after_classes = live_objects_by_class
+    after_live = live_object_count
+
+    top_classes = after_classes.sort_by { |name, count| -(count - before_classes[name]) }
+                               .first(limit)
+                               .map { |name, count| { class: name, count: count, count_delta: count - before_classes[name] } }
+
+    counts = ObjectSpace.count_objects
     {
-      total_objects: stats.values.sum,
-      by_type: stats.sort_by { |_, v| -v }.first(20).map { |k, v| { type: k, count: v } }
+      total_allocated_objects: after_allocated,
+      allocated_delta: after_allocated - before_allocated,
+      live_objects: after_live,
+      top_classes: top_classes,
+      top_sites: sites,
+      window_seconds: window,
+      tracing_enabled: tracing_started,
+      message: nil,
+      # The keys the tool always answered (K4).
+      total_objects: counts.values.sum,
+      by_type: counts.sort_by { |_, v| -v }.first(20).map { |k, v| { type: k, count: v } },
+      engine: RUBY_ENGINE,
+      ruby_version: RUBY_VERSION,
+      tracing_overhead_note: ALLOCATION_TRACING_NOTE,
+      slot_estimate_bytes: (GC::INTERNAL_CONSTANTS[:RVALUE_SIZE] || GC::INTERNAL_CONSTANTS[:BASE_SLOT_SIZE])
     }
+  rescue => e
+    { error: e.message }
   end
 end
