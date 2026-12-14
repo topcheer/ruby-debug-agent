@@ -63,13 +63,17 @@ module DebugAgent
     # Value-based patterns (applied to every string regardless of key name).
     PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/m.freeze
     PEM_PRIVATE_KEY_OPEN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/m.freeze
-    # A JWT-like token: starts with eyJ, three or more base64url segments separated
-    # by dots (each at least 4 characters), not immediately next to a letter, digit
-    # or underscore on either side (hyphens and dots do not count). The second
-    # segment need not start with eyJ: the key, IV and ciphertext of an encrypted
-    # (JWE) token do not, and a payload that starts with a space encodes to eyI
-    # (shared vectors: docs/design/probes/m8/jwt-vectors.json, copy in spec/vectors).
-    JWT_RE = /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_])/.freeze
+    # A JWT-like token (rule R7, revised 2026-12-14): starts with eyJ, goes on
+    # with at least 4 base64url characters and is followed by two or more
+    # dot-separated segments. Every further dot-separated segment belongs to the
+    # token, so a five-segment encrypted (JWE) token is masked whole, never its
+    # first three segments. A segment after the first may be empty (an encrypted
+    # token whose key is not carried in it has an empty second segment). The token
+    # is not immediately next to a letter, digit or underscore on either side (a
+    # hyphen or a dot does not stop the redaction); the second segment need not
+    # start with eyJ. Shared vectors: docs/design/probes/m8/jwt-vectors.json,
+    # copy in spec/vectors.
+    JWT_RE = /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*){2,}(?![A-Za-z0-9_])/.freeze
 
     SECRET_PREFIX_PATTERNS = [
       /(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{6,}/,
