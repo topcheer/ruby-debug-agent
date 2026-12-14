@@ -395,9 +395,9 @@ without an engine.
 ### CPU Profiler Inspector
 | Tool | Description |
 |------|-------------|
-| `start_cpu_profile` | Start a CPU profiling session (stackprof/stackprof-native) |
-| `stop_cpu_profile` | Stop CPU profiling and return collected profile data |
-| `get_top_functions` | Get top CPU-consuming functions from the current profile |
+| `start_cpu_profile` | Start CPU profiling in the background for `duration_seconds` (1-120, default 10) and return at once; stackprof when it is loaded, else a thread sampler over every thread |
+| `stop_cpu_profile` | Stop the running profile early (or read the last one): elapsed time, samples, top 20 functions, per-thread sample counts, GC time and CPU time over the profile |
+| `get_top_functions` | Top functions from the last profile by self, total, samples or calls (default total) |
 
 ### Memory Leak Detector Inspector
 | Tool | Description |
@@ -497,17 +497,17 @@ end
 | `DEBUG_AGENT_MAX_BODY_BYTES` | `1048576` | Request body limit for POST endpoints (413 beyond) |
 | `DEBUG_AGENT_RATE_LIMIT` | `60` | `POST /agent/api/chat` requests per client IP per minute (429 beyond) |
 | `DEBUG_AGENT_TRUSTED_PROXIES` | *(empty)* | Comma-separated IP addresses or CIDRs of reverse proxies whose `X-Forwarded-For` header is trusted (loopback and private networks are trusted by default). When deployed behind a public reverse proxy, add its IP/CIDR here or all clients share one rate-limit bucket |
-| `DEBUG_AGENT_TOOL_TIMEOUT_SECONDS` | `30` | Default per-tool execution deadline in seconds (`{"error": "tool '<name>' timed out after <N> seconds"}`); tools may declare their own limits (e.g. `take_heap_snapshot`: 120s, `start_cpu_profile`: 90s) |
+| `DEBUG_AGENT_TOOL_TIMEOUT_SECONDS` | `30` | Default per-tool execution deadline in seconds (`{"error": "tool '<name>' timed out after <N> seconds"}`); tools may declare their own limits (e.g. `take_heap_snapshot`: 120s) |
 | `DEBUG_AGENT_TOOL_RESULT_MAX_CHARS` | `12000` | Maximum size of a tool result in characters, measured after redaction. Within the budget the result is returned exactly as serialized; over it the result is trimmed by shape and marked `"truncated": true` (see *Tool result budget*). Integers are clamped to 1000..100000; the value must be exactly an optional sign followed by ASCII digits (`+500`, `0500`), anything else (unset, empty, surrounding whitespace, `1_000`, floats, non-ASCII digits) means 12000 |
 | `DEBUG_AGENT_ALLOW_MUTATING_TOOLS` | `false` | Opt in to tools with side effects: `trigger_gc`, `force_gc`, `set_log_level`, `clear_cache`, and non-GET/HEAD/OPTIONS requests through `test_endpoint` / `batch_test_endpoints` |
 | `DEBUG_AGENT_METRICS_INTERVAL_SECONDS` | `10` | Seconds between flight-recorder samples (720 kept = 2 h at the default); `0` disables metric history, any other value outside 1..3600 falls back to `10` |
 
 ### Tool timeouts, parameter caps, and concurrency
 
-- **Registry backstop**: every tool invocation runs on a bounded, reusable worker pool (max 16 workers) with a hard deadline (`DEBUG_AGENT_TOOL_TIMEOUT_SECONDS`, default `30`s; `take_heap_snapshot` declares `120`s, `start_cpu_profile` declares `90`s). Exceeding the deadline returns `{"error": "tool '<name>' timed out after <N> seconds"}` without holding up the conversation or growing threads without bound; once all worker slots are occupied by stuck tools, additional calls are cleanly rejected.
+- **Registry backstop**: every tool invocation runs on a bounded, reusable worker pool (max 16 workers) with a hard deadline (`DEBUG_AGENT_TOOL_TIMEOUT_SECONDS`, default `30`s; `take_heap_snapshot` declares `120`s). Exceeding the deadline returns `{"error": "tool '<name>' timed out after <N> seconds"}` without holding up the conversation or growing threads without bound; once all worker slots are occupied by stuck tools, additional calls are cleanly rejected.
 - **In-tool timeouts & clamped parameters**:
   - `test_endpoint` / `batch_test_endpoints`: 5s connect, 10s read/write, 15s total per request; batch capped at 20 entries and 25s total budget.
-  - `start_cpu_profile`: `duration_seconds` clamped to `1..60`; `get_top_functions`: `limit` clamped to `1..200`.
+  - `start_cpu_profile`: `duration_seconds` clamped to `1..120` (it returns at once and profiles in the background, so it runs under the default deadline); `get_top_functions`: `limit` clamped to `1..200`.
   - `get_redis_latency`: `samples` clamped to `1..50`; Redis/Sidekiq/ActiveRecord/migration I/O capped at 10s (ping 5s).
   - `get_sidekiq_retries`: `sample_size` clamped to `1..100`.
   - `get_health_status` / `get_health_detail`: each host health-check callback capped at 5s.

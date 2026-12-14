@@ -53,7 +53,8 @@ RSpec.describe 'M5 tool timeouts, bounded pools, in-tool caps, and concurrency' 
 
     it 'declares extended per-tool timeouts for heavy tools such as take_heap_snapshot (120s)' do
       expect(DebugAgent.registry.get('take_heap_snapshot').timeout_seconds).to eq(120)
-      expect(DebugAgent.registry.get('start_cpu_profile').timeout_seconds).to be >= 60
+      # Since M8 start_cpu_profile returns at once and profiles in the background, so it runs under the default deadline.
+      expect(DebugAgent.registry.get('start_cpu_profile').timeout_seconds).to be_nil
     end
   end
 
@@ -353,13 +354,19 @@ RSpec.describe 'M5 tool timeouts, bounded pools, in-tool caps, and concurrency' 
       DebugAgent.health_checks.delete('m5_hung')
     end
 
-    it 'clamps start_cpu_profile duration_seconds and stops cooperatively when cancelled' do
-      # Passing an extreme duration like 9999 must be clamped (never sleep 9999s)
-      # and cooperative cancellation stops promptly when the registry deadline fires.
+    it 'clamps start_cpu_profile duration_seconds to 1..120, returns at once under a short deadline, and stops on request' do
+      # Passing an extreme duration like 9999 must be clamped (never sleep 9999s). Since M8 the tool
+      # returns at once (the profile runs in the background), so a 0.12 s deadline does not fire;
+      # stop_cpu_profile ends the background profile.
       res = DebugAgent.registry.execute('start_cpu_profile', { 'duration_seconds' => 9999 }, timeout_seconds: 0.12)
-      expect(res[:error]).to eq("tool 'start_cpu_profile' timed out after 0.12 seconds")
-      sleep(0.05)
-      expect(DebugAgent.cpu_profile_running).to be false
+      expect(res[:error]).to be_nil
+      expect(res[:duration_seconds]).to eq(120)
+      expect(res[:status]).to eq('started')
+      stopped = DebugAgent.registry.execute('stop_cpu_profile', {})
+      expect(stopped[:status]).to eq('stopped')
+      expect(DebugAgent.cpu_profile_running?).to be(false)
+    ensure
+      DebugAgent.stop_cpu_profile_for_test
     end
 
     it 'clamps get_object_count_by_class top_n to 1..200 and enforces trigger_gc cooldown' do
