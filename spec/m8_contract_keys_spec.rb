@@ -1,0 +1,91 @@
+require 'spec_helper'
+
+# M8 step 2: the contract keys of docs/design/probes/m8/contracts.json (rule K2:
+# same name, same meaning in every port; a key a port cannot supply is null, never
+# dropped). Every contracted tool answers with ALL its common keys when it is called
+# with default arguments in a process where nothing is registered: empty lists,
+# nulls and a `message` that says why there is nothing to report and how to
+# register something. Existing keys stay (K4); the tests here pin the contract.
+module M8ContractHelpers
+  def execute_json(name, args = {})
+    JSON.parse(JSON.generate(DebugAgent.registry.execute(name, args.transform_keys(&:to_s))))
+  end
+
+  # A fake ActiveRecord-like pool: @connections hold fake adapters that answer
+  # in_use? / seconds_idle / active?, and #stats gives the Rails counters.
+  def fake_ar_pool(connections, stats: nil, size: connections.size)
+    pool = Object.new
+    pool.instance_variable_set(:@connections, connections)
+    pool.define_singleton_method(:size) { size }
+    pool.define_singleton_method(:stats) { stats } if stats
+    pool
+  end
+
+  def fake_adapter(in_use:, idle_seconds:)
+    conn = Object.new
+    conn.define_singleton_method(:in_use?) { in_use }
+    conn.define_singleton_method(:seconds_idle) { idle_seconds }
+    conn.define_singleton_method(:active?) { true }
+    conn
+  end
+end
+
+RSpec.describe 'M8 contract keys: detect_pool_leaks' do
+  include M8ContractHelpers
+
+  after { DebugAgent.registered_pools.clear; DebugAgent.pool_stats.clear }
+
+  it 'answers every common key with nothing registered (K2, K10)' do
+    res = execute_json('detect_pool_leaks')
+
+    expect(res).to include('leak_detected' => false, 'threshold_seconds' => 30, 'pools' => [])
+    expect(res['message']).to include('DebugAgent.register_pool')
+    expect(res).to include('total_leak_suspects' => 0, 'pools_inspected' => 0, 'checked_out_connections' => 0)
+    expect(res['recommendation']).to be_a(String)
+    expect(res).not_to have_key('error')
+  end
+
+  it 'lists every checked pool with leak_detected, risk_level, issues, long_held_connections and stats' do
+    pool = fake_ar_pool(
+      [fake_adapter(in_use: true, idle_seconds: 45), fake_adapter(in_use: false, idle_seconds: 0)],
+      stats: { size: 5, busy: 1, dead: 0, idle: 4, waiting: 0 }, size: 5
+    )
+    DebugAgent.register_pool('primary', pool)
+
+    res = execute_json('detect_pool_leaks')
+    entry = res['pools'].find { |p| p['name'] == 'primary' }
+
+    expect(res['leak_detected']).to be true
+    expect(res['total_leak_suspects']).to eq(1)
+    expect(res['checked_out_connections']).to eq(1)
+    expect(entry).to include('leak_detected' => true, 'risk_level' => 'high', 'leak_count' => 1)
+    expect(entry['issues']).to include(a_hash_including('type' => 'long_held_connection', 'severity' => a_string_matching(/\A(elevated|high)\z/), 'message' => a_string_matching(/45/)))
+    expect(entry['long_held_connections']).to eq([{ 'held_seconds' => 45, 'thread' => nil }])
+    expect(entry['stats']).to eq({ 'total' => 5, 'idle' => 4, 'active' => 1, 'waiting' => 0, 'max' => 5 })
+    expect(entry['connections']).to be_an(Array)
+    expect(res['message']).to be_nil
+  end
+
+  it 'takes threshold_seconds and pool_name as parameters' do
+    pool = fake_ar_pool([fake_adapter(in_use: true, idle_seconds: 45)])
+    DebugAgent.register_pool('primary', pool)
+    DebugAgent.register_pool('other', fake_ar_pool([]))
+
+    within = execute_json('detect_pool_leaks', threshold_seconds: 60)
+    expect(within['leak_detected']).to be false
+    expect(within['threshold_seconds']).to eq(60)
+    expect(within['pools'].map { |p| p['risk_level'] }).to eq(%w[low none])
+
+    only = execute_json('detect_pool_leaks', pool_name: 'other')
+    expect(only['pools'].map { |p| p['name'] }).to eq(['other'])
+    expect(only['pools_inspected']).to eq(1)
+
+    missing = execute_json('detect_pool_leaks', pool_name: 'nope')
+    expect(missing['pools']).to eq([])
+    expect(missing['message']).to include('nope')
+
+    schema = DebugAgent.registry.all_schemas.find { |s| s['function']['name'] == 'detect_pool_leaks' }['function']['parameters']
+    expect(schema['properties'].keys).to eq(%w[pool_name threshold_seconds])
+    expect(schema['required']).to eq([])
+  end
+end

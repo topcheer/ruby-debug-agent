@@ -200,23 +200,48 @@ module DebugAgent
     { error: e.message }
   end
 
+  # Connection-pool counters as the contract names them (M8 detect_pool_leaks):
+  # total, idle, active, waiting, max. From ActiveRecord's pool.stats when the
+  # pool has it, from #size otherwise; unknown figures stay null.
+  def self.pool_counters(pool)
+    raw = pool.respond_to?(:stats) ? sanitize_pool_value(pool.stats) : nil
+    raw = {} unless raw.is_a?(Hash)
+    size = pool.respond_to?(:size) ? sanitize_pool_value(pool.size) : raw[:size]
+    return nil if size.nil? && raw.empty?
+
+    {
+      total: size,
+      idle: raw[:idle],
+      active: raw[:busy],
+      waiting: raw[:waiting],
+      max: size
+    }
+  end
+
+  DEFAULT_LEAK_THRESHOLD_SECONDS = 30.0
+
   register_tool('detect_pool_leaks',
                 'Heuristic connection pool leak detection: flags connections checked out ' \
-                'for more than 30 seconds (configurable threshold)') do
-    threshold_seconds = 30
-    leaks = []
-    checked_out = []
+                'longer than threshold_seconds (default 30)',
+                pool_name: { type: 'string', description: 'Only this registered pool (omitted: every pool, plus the ActiveRecord pool when loaded)', required: false },
+                threshold_seconds: { type: 'number', description: 'How long a connection may be checked out before it counts as long held (default 30)', required: false }) do |pool_name: nil, threshold_seconds: DEFAULT_LEAK_THRESHOLD_SECONDS|
+    threshold = threshold_seconds.to_f
+    threshold = DEFAULT_LEAK_THRESHOLD_SECONDS unless threshold.finite? && threshold.positive?
 
     all_pools = registered_pools.dup
-
-    # Auto-detect ActiveRecord pool
-    if defined?(::ActiveRecord::Base)
+    if pool_name
+      all_pools = all_pools.select { |name, _| name == pool_name.to_s }
+    elsif defined?(::ActiveRecord::Base)
+      # Auto-detect ActiveRecord pool
       begin
         all_pools['active_record_default'] = ::ActiveRecord::Base.connection_pool
       rescue
         nil
       end
     end
+
+    leaks = []
+    checked_out = []
 
     all_pools.each do |name, pool|
       pool_info = { name: name, connections: [], leak_count: 0 }
@@ -235,9 +260,9 @@ module DebugAgent
               conn_data[:idle_seconds] = idle_secs
               checked_out << { pool: name }.merge(conn_data)
 
-              if idle_secs && idle_secs > threshold_seconds
+              if idle_secs && idle_secs > threshold
                 conn_data[:leak_suspect] = true
-                conn_data[:leak_reason] = "Checked out for #{idle_secs}s (threshold: #{threshold_seconds}s)"
+                conn_data[:leak_reason] = "Checked out for #{idle_secs}s (threshold: #{threshold}s)"
                 pool_info[:leak_count] += 1
               end
             end
@@ -247,17 +272,58 @@ module DebugAgent
         end
       end
 
-      leaks << pool_info if pool_info[:connections].any?
+      # The contract's per-pool keys (M8): what was found, how bad, and the counters.
+      leak_count = pool_info[:leak_count]
+      long_held = pool_info[:connections].select { |c| c[:leak_suspect] }
+                                      .map { |c| { held_seconds: c[:idle_seconds], thread: nil } }
+      issues = []
+      if leak_count.positive?
+        longest = long_held.map { |c| c[:held_seconds] }.compact.max
+        issues << {
+          type: 'long_held_connection',
+          severity: leak_count > 1 ? 'high' : 'elevated',
+          message: "#{leak_count} connection(s) checked out for " \
+                   "#{longest ? "up to #{ToolTimeout.format_timeout_seconds(longest)}s " : "more than #{ToolTimeout.format_timeout_seconds(threshold)}s "}" \
+                   "(threshold #{ToolTimeout.format_timeout_seconds(threshold)}s): a checkout without release or an unclosed transaction"
+        }
+      end
+      in_use = pool_info[:connections].count { |c| c[:status] == 'checked_out' }
+      risk = if leak_count.positive?
+               'high'
+             elsif in_use.positive?
+               'low'
+             else
+               'none'
+             end
+      pool_info[:leak_detected] = leak_count.positive?
+      pool_info[:risk_level] = risk
+      pool_info[:issues] = issues
+      pool_info[:long_held_connections] = long_held
+      pool_info[:stats] = DebugAgent.pool_counters(pool)
+
+      leaks << pool_info
     end
 
     total_leaks = leaks.sum { |p| p[:leak_count] }
 
+    message =
+      if all_pools.empty?
+        if pool_name
+          "No pool registered under '#{pool_name}'. Register one with DebugAgent.register_pool(:name, pool)."
+        else
+          'No connection pools to inspect. Load ActiveRecord or register a pool ' \
+          'with DebugAgent.register_pool(:name, pool).'
+        end
+      end
+
     {
-      threshold_seconds: threshold_seconds,
+      leak_detected: total_leaks.positive?,
+      threshold_seconds: threshold,
+      pools: leaks,
+      message: message,
       total_leak_suspects: total_leaks,
       pools_inspected: leaks.size,
       checked_out_connections: checked_out.size,
-      pools: leaks,
       recommendation: if total_leaks > 0
                         "#{total_leaks} potential connection leak(s) detected. " \
                           "Check for missing connection.release or unclosed transactions."
