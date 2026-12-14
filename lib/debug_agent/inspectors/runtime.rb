@@ -138,14 +138,17 @@ module DebugAgent
         next if file.nil?
 
         line = ObjectSpace.allocation_sourceline(obj)
-        klass = ObjectSpace.allocation_class_path(obj) || obj.class.name
-        sites[[file, line, klass]] += 1
+        # allocation_class_path names the class whose method allocated, not the
+        # allocated object's class: report the object's class and the method.
+        klass = obj.class.name
+        method = ObjectSpace.allocation_method_id(obj)
+        sites[[file, line, klass, method]] += 1
       rescue StandardError
         nil
       end
     end
-    sites.sort_by { |_, count| -count }.first(limit).map do |(file, line, klass), count|
-      { file: file, line: line, class: klass, count: count }
+    sites.sort_by { |_, count| -count }.first(limit).map do |(file, line, klass, method), count|
+      { file: file, line: line, class: klass, method: method&.to_s, count: count }
     end
   end
 

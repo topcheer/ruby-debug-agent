@@ -11,26 +11,29 @@ RSpec.describe 'M8 rework: get_object_allocations' do
     JSON.parse(JSON.generate(DebugAgent.registry.execute('get_object_allocations', args.transform_keys(&:to_s))))
   end
 
-  # Allocates strings for +seconds+ so the allocation overlaps the tool's window
-  # whatever the thread scheduling.
-  def allocate_for(seconds)
+  # Allocates strings for +seconds+ into +keeper+ (kept reachable by the caller
+  # until the result is read) so the allocation overlaps the tool's window
+  # whatever the thread scheduling and survives a GC during the window.
+  def allocate_for(seconds, keeper)
     Thread.new do
-      keep = []
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       i = 0
       while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
-        200.times { |j| keep << "allocation-window-#{i}-#{j}" }
+        batch = Array.new(200) { |j| "allocation-window-#{i}-#{j}" }
+        keeper.concat(batch)
         i += 1
       end
-      keep
+      keeper
     end
   end
 
   it 'measures the window and reports every common key without tracing' do
-    allocator = allocate_for(0.8)
+    keeper = []
+    allocator = allocate_for(0.8, keeper)
 
     res = execute(window_seconds: 1, top_n: 5)
     allocator.join
+    keeper.clear
 
     expect(res).to include('window_seconds' => 1, 'tracing_enabled' => false, 'top_sites' => nil, 'message' => nil)
     expect(res['total_allocated_objects']).to be_a(Integer)
@@ -47,16 +50,20 @@ RSpec.describe 'M8 rework: get_object_allocations' do
   end
 
   it 'traces allocation sites when asked and says tracing was on' do
-    allocator = allocate_for(0.8)
+    keeper = []
+    allocator = allocate_for(0.8, keeper)
 
-    res = execute(window_seconds: 1, trace_sites: true, top_n: 3)
+    res = execute(window_seconds: 1, trace_sites: true, top_n: 10)
     allocator.join
+    keeper.clear
 
     expect(res).to include('tracing_enabled' => true)
     expect(res['top_sites']).to be_an(Array)
     expect(res['top_sites']).not_to be_empty
     expect(res['top_sites'].first).to include('file', 'line', 'class', 'count')
-    expect(res['top_sites'].first['file']).to end_with('_spec.rb')
+    # Under load the VM's own allocations (<internal:gc>) can lead; the strings
+    # the allocator thread made in this file must still be among the sites.
+    expect(res['top_sites']).to include(a_hash_including('file' => a_string_matching(/_spec\.rb\z/), 'class' => 'String'))
     expect(res['tracing_overhead_note']).to include('window')
   end
 
