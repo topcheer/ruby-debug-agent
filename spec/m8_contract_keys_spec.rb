@@ -305,3 +305,62 @@ RSpec.describe 'M8 contract keys: get_redis_latency' do
     expect(schema['required']).to eq([])
   end
 end
+
+RSpec.describe 'M8 contract keys: get_job_history' do
+  include M8ContractHelpers
+
+  def history_state
+    DebugAgent.instance_variable_get(:@job_history)
+  end
+
+  around do |example|
+    saved = history_state.dup
+    history_state.clear
+    example.run
+  ensure
+    history_state.replace(saved)
+  end
+
+  it 'answers every common key with nothing recorded (K2, K10)' do
+    res = execute_json('get_job_history')
+
+    expect(res).to include('job_count' => 0, 'jobs' => [], 'available' => nil, 'total' => 0)
+    expect(res['message']).to include('DebugAgent.record_job_execution')
+  end
+
+  it 'reports every job with its runs, averages, last run and newest-first history' do
+    DebugAgent.record_job_execution('mailer', 12.5)
+    DebugAgent.record_job_execution('mailer', 7.5, success: false, error: 'boom')
+    DebugAgent.record_job_execution('cleanup', 3.0)
+
+    res = execute_json('get_job_history', limit: 1)
+    mailer = res['jobs'].find { |j| j['job_name'] == 'mailer' }
+
+    expect(res).to include('job_count' => 2, 'available' => nil, 'message' => nil)
+    expect(mailer).to include('total_runs' => 2, 'successful' => 1, 'failed' => 1, 'avg_duration_ms' => 10.0,
+                              'last_status' => 'failed', 'last_error' => 'boom', 'job' => 'mailer')
+    expect(mailer['last_run']).to match(/\A\d{4}-\d{2}-\d{2}T/)
+    expect(mailer['history']).to eq([{ 'started_at' => mailer['last_run'], 'duration_ms' => 7.5, 'status' => 'failed', 'error' => 'boom' }])
+  end
+
+  it 'takes job_name and limit, and names the recorded jobs for an unknown one' do
+    DebugAgent.record_job_execution('mailer', 1.0)
+
+    only = execute_json('get_job_history', job_name: 'mailer')
+    expect(only['jobs'].map { |j| j['job_name'] }).to eq(['mailer'])
+    expect(only).to include('job_count' => 1, 'job' => 'mailer', 'total' => 1)
+
+    missing = execute_json('get_job_history', job_name: 'nope')
+    expect(missing['jobs']).to eq([])
+    expect(missing['available']).to eq(['mailer'])
+    expect(missing['message']).to include('nope')
+
+    3.times { |i| DebugAgent.record_job_execution('many', i.to_f) }
+    expect(execute_json('get_job_history', job_name: 'many', limit: 2)['jobs'].first['history'].size).to eq(2)
+    expect(execute_json('get_job_history', job_name: 'many', limit: 10_000)['jobs'].first['history'].size).to eq(3)
+
+    schema = DebugAgent.registry.all_schemas.find { |s| s['function']['name'] == 'get_job_history' }['function']['parameters']
+    expect(schema['properties'].keys).to eq(%w[job_name limit])
+    expect(schema['required']).to eq([])
+  end
+end

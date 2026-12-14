@@ -118,38 +118,90 @@ module DebugAgent
     { error: e.message }
   end
 
+  MAX_JOB_HISTORY_LIMIT = 500
+
+  # One job in the contract's shape (M8 get_job_history): runs so far, averages,
+  # the last run and the newest-first history (at most +limit+ entries).
+  def self.job_history_entry(name, entries, limit)
+    successful = entries.count { |e| e[:success] }
+    durations = entries.map { |e| e[:duration_ms] }.compact
+    last = entries.last
+    {
+      job_name: name,
+      job: name,
+      total_runs: entries.size,
+      successful: successful,
+      failed: entries.size - successful,
+      avg_duration_ms: durations.empty? ? nil : (durations.sum / durations.size).round(2),
+      last_run: last&.dig(:timestamp),
+      last_status: last ? (last[:success] ? 'success' : 'failed') : nil,
+      last_error: last&.dig(:error),
+      history: entries.last(limit).reverse.map do |e|
+        {
+          started_at: e[:timestamp],
+          duration_ms: e[:duration_ms],
+          status: e[:success] ? 'success' : 'failed',
+          error: e[:error]
+        }
+      end
+    }
+  end
+
   register_tool('get_job_history',
-                'Get recent execution history for scheduled jobs: run times, duration, success/failure',
-                job_name: { type: 'string', description: 'Job name to filter history (optional, returns all if omitted)', required: false }) do |job_name: nil|
+                'Get execution history for scheduled jobs: runs, averages, last run and the newest ' \
+                'history entries, for every job or one (job_name), at most limit entries per job',
+                job_name: { type: 'string', description: 'Job name to filter history (optional, returns all if omitted)', required: false },
+                limit: { type: 'integer', description: 'History entries per job, newest first (1 to 500, default 50)', required: false }) do |job_name: nil, limit: 50|
+    lim = ToolTimeout.clamp_int(limit, 1, MAX_JOB_HISTORY_LIMIT, 50)
+
     if job_history.empty?
-      next { message: 'No job execution history recorded. Jobs must call DebugAgent.record_job_execution to track history.', total: 0 }
+      next {
+        job_count: 0,
+        jobs: [],
+        available: nil,
+        message: 'No job execution history recorded. Jobs must call DebugAgent.record_job_execution to track history.',
+        total: 0,
+        total_jobs: 0,
+        total_runs: 0
+      }
     end
 
     if job_name
       key = job_name.to_s
-      history = job_history[key] || []
+      entries = job_history[key]
+      unless entries
+        next {
+          job_count: 0,
+          jobs: [],
+          available: job_history.keys.sort,
+          message: "No history recorded for job '#{key}'. Recorded: #{job_history.keys.sort.join(', ')}",
+          total: 0
+        }
+      end
+
+      job = job_history_entry(key, entries, lim)
       next {
+        job_count: 1,
+        jobs: [job],
+        available: nil,
+        message: nil,
         job: key,
-        total: history.size,
-        history: history.reverse.first(50)
+        total: entries.size,
+        history: job[:history],
+        total_jobs: 1,
+        total_runs: entries.size
       }
     end
 
-    all = job_history.map do |name, entries|
-      successful = entries.count { |e| e[:success] }
-      failed = entries.count { |e| !e[:success] }
-      durations = entries.map { |e| e[:duration_ms] }
-      {
-        job: name,
-        total_runs: entries.size,
-        successful: successful,
-        failed: failed,
-        avg_duration_ms: durations.empty? ? 0 : (durations.sum / durations.size.to_f).round(2),
-        last_run: entries.last&.dig(:timestamp)
-      }
-    end
-
-    { total_jobs: all.size, total_runs: job_history.values.map(&:size).sum, jobs: all }
+    all = job_history.sort.map { |name, entries| job_history_entry(name, entries, lim) }
+    {
+      job_count: all.size,
+      jobs: all,
+      available: nil,
+      message: nil,
+      total_jobs: all.size,
+      total_runs: job_history.values.sum(&:size)
+    }
   rescue => e
     { error: e.message }
   end
