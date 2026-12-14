@@ -137,7 +137,7 @@ http://localhost:4567/agent     # Sinatra default port (Rails: 3000, rackup: 929
 ### GC Inspector
 | Tool | Description |
 |------|-------------|
-| `get_gc_stats` | GC.stat details: count, heap pages, slots, total allocated objects |
+| `get_gc_stats` | GC statistics: collections by generation, total pause time (ms, Ruby 3.1+), heap size in bytes, slot size, plus the raw `GC.stat` figures (count, heap pages, slots, allocated and freed objects) |
 | `get_gc_profiler` | GC::Profiler data if available |
 | `force_gc` | Trigger full GC (GC.start full_mark: true) *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 | `get_gc_profiler_detail` | Get GC::Profiler raw data with computed stats: total time, count, min/avg/max GC time, total mark and sweep time, per-GC entries |

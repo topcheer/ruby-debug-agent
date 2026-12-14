@@ -163,7 +163,8 @@ RSpec.describe 'tool blocks through the registry (return, required params)' do
       expect(tool.func.source_location.first).to end_with('inspectors/gc.rb')
       result = tool.func.call
       expect(result).to include(:total_slots, :heap_allocation_pages, :old_objects)
-      expect(result).not_to have_key(:error)
+      # Since M8 the contract's error key is always present: null when nothing failed.
+      expect(result[:error]).to be_nil
     end
   end
 end

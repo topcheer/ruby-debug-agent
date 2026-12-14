@@ -2,9 +2,31 @@ require 'objspace'
 
 module DebugAgent
   register_tool('get_gc_stats',
-                'Get detailed GC statistics: count, heap pages, slots, total allocated objects') do
+                'Get detailed GC statistics: collections by generation, pause time, heap size, slots, ' \
+                'allocated and freed objects (the raw GC.stat figures are included)') do
     stats = GC.stat
+    # heap_length was renamed to heap_allocated_pages on Ruby 3.x; stay nil-safe.
+    pages = stats[:heap_length] || stats[:heap_allocated_pages] || 0
+    slot_size = (GC::INTERNAL_CONSTANTS[:RVALUE_SIZE] || GC::INTERNAL_CONSTANTS[:BASE_SLOT_SIZE])
+    # GC.stat[:time] (ms spent in GC) exists from Ruby 3.1 on.
+    pause_ms = stats[:time] ? stats[:time].to_f : nil
+
     {
+      # The contract's common keys (M8). last_gc is null: Ruby reports no time of
+      # the last collection.
+      collection_count: stats[:count],
+      generation_counts: {
+        young: stats[:minor_gc_count],
+        old: stats[:major_gc_count],
+        major: stats[:major_gc_count]
+      },
+      pause_total_ms: pause_ms,
+      heap_size_bytes: pages * 512 * slot_size,
+      last_gc: nil,
+      error: nil,
+      slot_size_bytes: slot_size,
+      message: nil,
+      # The sixteen figures the tool always answered (K4).
       count: stats[:count],
       major_gc_count: stats[:major_gc_count],
       minor_gc_count: stats[:minor_gc_count],
@@ -13,14 +35,15 @@ module DebugAgent
       heap_allocation_pages: stats[:heap_length] || stats[:heap_allocated_pages],
       heap_eden_pages: stats[:heap_eden_pages],
       heap_tomb_pages: stats[:heap_tomb_pages],
-      # heap_length was renamed to heap_allocated_pages on Ruby 3.x; stay nil-safe.
-      total_slots: (stats[:heap_length] || stats[:heap_allocated_pages] || 0) * 512,
+      total_slots: pages * 512,
       live_slots: stats[:heap_live_slots],
       free_slots: stats[:heap_free_slots],
       old_objects: stats[:old_objects],
       old_objects_limit: stats[:old_objects_limit],
       malloc_increase_bytes: stats[:malloc_increase_bytes],
-      malloc_increase_bytes_limit: stats[:malloc_increase_bytes_limit]
+      malloc_increase_bytes_limit: stats[:malloc_increase_bytes_limit],
+      engine: RUBY_ENGINE,
+      ruby_version: RUBY_VERSION
     }
   rescue => e
     { error: e.message }

@@ -18,6 +18,7 @@ RSpec.describe DebugAgent::ToolRegistry, 'string argument keys' do
   end
 
   it 'does not let a nil GC.stat key break get_gc_stats on Ruby 3.4' do
-    expect(registry.execute('get_gc_stats', {})).not_to have_key(:error)
+    # Since M8 the contract's error key is always present: null when nothing failed.
+    expect(registry.execute('get_gc_stats', {})[:error]).to be_nil
   end
 end
