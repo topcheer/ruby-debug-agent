@@ -411,3 +411,52 @@ RSpec.describe 'M8 contract keys: get_health_detail' do
     expect(res['samples']).to eq(1)
   end
 end
+
+RSpec.describe 'M8 contract keys: get_config_sources' do
+  include M8ContractHelpers
+
+  around do |example|
+    saved = DebugAgent.registered_configs.dup
+    DebugAgent.registered_configs.clear
+    example.run
+  ensure
+    DebugAgent.registered_configs.replace(saved)
+  end
+
+  it 'answers every common key with nothing registered (K2, K10)' do
+    res = execute_json('get_config_sources')
+
+    expect(res).to include('count' => 0, 'configs' => {}, 'config_name' => nil, 'total_sources' => 0, 'granularity' => 'configuration')
+    expect(res['message']).to include('DebugAgent.register_config')
+    expect(res['hint']).to be_a(String)
+    expect(res).to include('registered_config_sources', 'env_var_count', 'summary')
+  end
+
+  it 'repeats the source of a configuration for every one of its keys' do
+    DebugAgent.register_config(:app, { 'name' => 'demo', 'port' => 4567 }, source: 'file')
+    DebugAgent.register_config(:feature, { flag: true }, source: 'env')
+
+    res = execute_json('get_config_sources')
+
+    expect(res).to include('count' => 2, 'config_name' => nil, 'message' => nil, 'total_sources' => 2)
+    expect(res['configs']).to eq('app' => { 'name' => 'file', 'port' => 'file' }, 'feature' => { 'flag' => 'env' })
+    expect(res['summary']).to include('file' => 1, 'env' => 1)
+    expect(res['registered_config_sources'].map { |s| s['name'] }).to eq(%w[app feature])
+  end
+
+  it 'takes config_name and names the registered configurations for an unknown one' do
+    DebugAgent.register_config(:app, { 'name' => 'demo' }, source: 'file')
+
+    only = execute_json('get_config_sources', config_name: 'app')
+    expect(only).to include('count' => 1, 'config_name' => 'app')
+    expect(only['configs'].keys).to eq(['app'])
+
+    missing = execute_json('get_config_sources', config_name: 'nope')
+    expect(missing).to include('count' => 0, 'configs' => {}, 'config_name' => 'nope')
+    expect(missing['message']).to include('nope')
+
+    schema = DebugAgent.registry.all_schemas.find { |s| s['function']['name'] == 'get_config_sources' }['function']['parameters']
+    expect(schema['properties'].keys).to eq(['config_name'])
+    expect(schema['required']).to eq([])
+  end
+end

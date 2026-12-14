@@ -94,14 +94,47 @@ module DebugAgent
     { error: e.message }
   end
 
+  CONFIG_SOURCES_HINT = 'Sources are per configuration: the source given to ' \
+                        'DebugAgent.register_config(:name, hash, source:) is repeated for every key of ' \
+                        'that configuration. Environment variables are only counted here (env_var_count); ' \
+                        'their values are read by get_environment_variables.'.freeze
+
   register_tool('get_config_sources',
-                'Configuration provenance: shows where each registered config comes from ' \
-                '(environment, file, default, or registered)') do
-    if registered_configs.empty?
-      next { error: 'No configs registered. Call DebugAgent.register_config(:name, hash).' }
+                'Configuration provenance: where each registered configuration comes from ' \
+                '(environment, file, default, or registered), per configuration',
+                config_name: { type: 'string', description: 'Only this registered configuration (omitted: every registered one)', required: false }) do |config_name: nil|
+    summary_of = lambda do |sources|
+      {
+        registered: sources.count { |s| s[:source] == 'registered' },
+        file: sources.count { |s| s[:source] == 'file' },
+        env: sources.count { |s| s[:source] == 'env' },
+        default: sources.count { |s| s[:source] == 'default' }
+      }
     end
 
-    sources = registered_configs.map do |name, entry|
+    targets = registered_configs
+    targets = targets.select { |name, _| name == config_name.to_s } if config_name
+
+    if targets.empty?
+      next {
+        count: 0,
+        configs: {},
+        config_name: config_name ? config_name.to_s : nil,
+        hint: CONFIG_SOURCES_HINT,
+        message: if config_name
+                  "No configuration registered under '#{config_name}'. Registered: #{registered_configs.keys.sort.join(', ')}"
+                else
+                  'No configs registered. Call DebugAgent.register_config(:name, hash, source:).'
+                end,
+        registered_config_sources: [],
+        total_sources: 0,
+        env_var_count: ENV.size,
+        summary: summary_of.call([]),
+        granularity: 'configuration'
+      }
+    end
+
+    sources = targets.sort.map do |name, entry|
       {
         name: name,
         source: entry[:source],
@@ -110,19 +143,23 @@ module DebugAgent
       }
     end
 
-    # Also show ENV as a config source
-    env_config_count = ENV.size
+    # The contract's view (M8): configuration name, then key, then the source. A
+    # port that only knows the source per configuration repeats it for every key.
+    configs = targets.to_h do |name, entry|
+      [name, (entry[:values] || {}).keys.to_h { |key| [key.to_s, entry[:source].to_s] }]
+    end
 
     {
+      count: targets.size,
+      configs: configs,
+      config_name: config_name ? config_name.to_s : nil,
+      hint: CONFIG_SOURCES_HINT,
+      message: nil,
       registered_config_sources: sources,
       total_sources: sources.size,
-      env_var_count: env_config_count,
-      summary: {
-        registered: sources.count { |s| s[:source] == 'registered' },
-        file: sources.count { |s| s[:source] == 'file' },
-        env: sources.count { |s| s[:source] == 'env' },
-        default: sources.count { |s| s[:source] == 'default' }
-      }
+      env_var_count: ENV.size,
+      summary: summary_of.call(sources),
+      granularity: 'configuration'
     }
   rescue => e
     { error: e.message }
