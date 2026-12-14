@@ -355,7 +355,7 @@ without an engine.
 | Tool | Description |
 |------|-------------|
 | `get_lock_contention` | Mutex contention stats (wait time, hold time, acquisition count) |
-| `detect_deadlock` | Analyze all threads for deadlock patterns (circular wait detection) |
+| `detect_deadlock` | Deadlock detection from the real wait graph of registered mutexes (`DebugAgent.register_mutex`): thread -> lock -> holder cycles, hold-and-wait risk, every waiting thread with its lock, owner and wait time; a backtrace scan stays as a hint |
 | `get_gvl_stats` | Global VM Lock (GVL) stats for Ruby 3.2+: GVL wait time, thread switch count, GC profiler data, and VM statistics |
 
 ### Database Migration Inspector

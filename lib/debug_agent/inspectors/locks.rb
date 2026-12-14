@@ -8,6 +8,10 @@ module DebugAgent
   @registered_mutexes = {}
   @lock_stats = {}
   @lock_meta_lock = Mutex.new
+  # Wait graph facts written by the synchronize wrapper (M8 detect_deadlock):
+  # who waits for which registered mutex since when, and who holds it.
+  @lock_waits = {}
+  @lock_holders = {}
 
   SENSITIVE_LOCK_ERRORS = []
 
@@ -29,6 +33,8 @@ module DebugAgent
           max_wait_ns: 0,
           max_hold_ns: 0
         }
+        @lock_waits[mutex_name] ||= []
+        @lock_holders[mutex_name] ||= nil
       end
 
       # Wrap the mutex's synchronize method to track timing.
@@ -60,6 +66,112 @@ module DebugAgent
       end
     end
 
+    # Written down by the wrapper right before the real synchronize blocks;
+    # the returned entry is removed once the lock is held (or the call raised).
+    def record_lock_wait(mutex_name)
+      entry = [Thread.current, Process.clock_gettime(Process::CLOCK_MONOTONIC)]
+      @lock_meta_lock.synchronize do
+        (@lock_waits[mutex_name] ||= []) << entry
+      end
+      entry
+    end
+
+    def clear_lock_wait(mutex_name, entry)
+      @lock_meta_lock.synchronize do
+        (@lock_waits[mutex_name] || []).delete(entry)
+      end
+    end
+
+    def record_lock_holder(mutex_name, thread)
+      @lock_meta_lock.synchronize { @lock_holders[mutex_name] = thread }
+    end
+
+    def clear_lock_holder(mutex_name, thread)
+      @lock_meta_lock.synchronize do
+        @lock_holders[mutex_name] = nil if @lock_holders[mutex_name].equal?(thread)
+      end
+    end
+
+    # => [{ thread:, lock:, owner: (Thread | nil), wait_ms:, mutex: }]
+    # One entry per thread waiting for a registered mutex right now. The owner
+    # is the holder the wrapper recorded, else the thread that owns the mutex
+    # according to Thread#owned_mutexes.
+    def lock_wait_edges
+      waits = nil
+      holders = nil
+      @lock_meta_lock.synchronize do
+        waits = @lock_waits.map { |name, entries| [name, entries.dup] }.to_h
+        holders = @lock_holders.dup
+      end
+
+      waits.flat_map do |mutex_name, entries|
+        mutex = @registered_mutexes[mutex_name]
+        entries.map do |thread, since|
+          owner = holders[mutex_name]
+          owner = mutex_owner_thread(mutex) if owner.nil? && mutex
+          {
+            thread: thread,
+            lock: mutex_name,
+            owner: owner,
+            wait_ms: ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - since) * 1000.0).round(2),
+            mutex: mutex
+          }
+        end
+      end
+    end
+
+    # => { thread => [mutex name, ...] } for every lock the wrapper or
+    # Thread#owned_mutexes knows a thread holds.
+    def lock_holders_by_thread
+      holders = @lock_meta_lock.synchronize { @lock_holders.dup }
+      result = Hash.new { |h, k| h[k] = [] }
+      holders.each { |name, thread| result[thread] << name if thread }
+      if Thread.instance_methods.include?(:owned_mutexes)
+        Thread.list.each do |t|
+          owned = begin
+            t.owned_mutexes
+          rescue StandardError
+            []
+          end
+          owned.each do |m|
+            name = @registered_mutexes.find { |_, registered| registered.equal?(m) }&.first
+            if name
+              result[t] << name
+            else
+              result[t] << "unregistered:#{m.object_id}"
+            end
+          end
+        end
+      end
+      result
+    end
+
+    def mutex_owner_thread(mutex)
+      return nil unless Thread.instance_methods.include?(:owned_mutexes)
+
+      Thread.list.find do |t|
+        begin
+          t.owned_mutexes.include?(mutex)
+        rescue StandardError
+          false
+        end
+      end
+    end
+
+    # Test and diagnostic helpers: a copy of the wait facts.
+    def lock_waits_for_test
+      @lock_meta_lock.synchronize do
+        @lock_waits.transform_values { |entries| entries.map { |thread, since| [thread, since] } }
+      end
+    end
+
+    def clear_lock_waits_for_test
+      @lock_meta_lock.synchronize do
+        @lock_waits.each_value(&:clear)
+        @lock_holders.each_key { |name| @lock_holders[name] = nil }
+      end
+    end
+
     private
 
     def wrap_mutex_for_tracking(mutex, name)
@@ -71,12 +183,17 @@ module DebugAgent
 
       mutex.define_singleton_method(:synchronize) do |&block|
         wait_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        # The fact detect_deadlock reads: this thread waits for +name+ from now
+        # until the real call returns with the lock held.
+        wait_entry = DebugAgent.record_lock_wait(name)
         acquired = false
         begin
           original_sync.call do
             acquired_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
             wait_ns = ((acquired_at - wait_start) * 1_000_000_000).to_i
+            DebugAgent.clear_lock_wait(name, wait_entry)
             DebugAgent.record_lock_acquire(name, wait_ns)
+            DebugAgent.record_lock_holder(name, Thread.current)
             acquired = true
             hold_start = acquired_at
             begin
@@ -84,11 +201,13 @@ module DebugAgent
             ensure
               hold_ns = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - hold_start) * 1_000_000_000).to_i
               DebugAgent.record_lock_release(name, hold_ns)
+              DebugAgent.clear_lock_holder(name, Thread.current)
             end
           end
-        rescue => e
-          DebugAgent.record_lock_release(name, 0) if acquired
-          raise
+        ensure
+          # Still registered when the lock was never obtained (an exception or
+          # the thread was killed while waiting).
+          DebugAgent.clear_lock_wait(name, wait_entry)
         end
       end
     end
@@ -261,15 +380,17 @@ module DebugAgent
   end
 
   register_tool('detect_deadlock',
-                'Detect deadlock among registered mutexes: check if threads are blocked ' \
-                'waiting on each other in a circular dependency. Scans thread backtraces ' \
-                'for mutex/Monitor blocking patterns') do
-    # Gather all threads that appear to be blocked on lock operations
+                'Detect deadlocks among registered mutexes from the real wait graph: which ' \
+                'thread waits for which lock and who holds it (registered through DebugAgent.register_mutex), ' \
+                'plus a scan of thread backtraces for lock blocking patterns') do
+    # The stack-text scan the tool always did: kept for blocked_threads and the
+    # hints, no longer the source of the verdict.
     thread_states = Thread.list.map do |t|
       next nil unless t.alive?
+
       bt = begin
         t.backtrace || []
-      rescue
+      rescue StandardError
         []
       end
 
@@ -293,13 +414,14 @@ module DebugAgent
 
     blocked_count = thread_states.size
 
-    # Build wait-for graph for cycle detection
-    # If two threads are both blocking on locks and potentially reference the
-    # same mutexes, flag as potential contention/deadlock
+    # The old text-based hint: two threads whose backtraces seem to name the
+    # same registered mutex. Kept as potential_cycles (K4); the verdict below
+    # comes from the wait graph.
     potential_cycles = []
     thread_states.each_with_index do |t1, i|
       thread_states.each_with_index do |t2, j|
         next if i >= j
+
         if t1[:potential_mutexes].any? && t2[:potential_mutexes].any?
           overlap = (t1[:potential_mutexes] & t2[:potential_mutexes])
           if overlap.any?
@@ -314,28 +436,122 @@ module DebugAgent
       end
     end
 
-    # Also check: is any registered mutex held with no active threads able to proceed?
+    # The wait graph (M8): thread -> lock it waits for -> the thread holding it.
+    waits = DebugAgent.lock_wait_edges
+    holds = DebugAgent.lock_holders_by_thread
+    waiting_on = waits.to_h { |w| [w[:thread], w] }
+    owner_of = {}
+    waits.each { |w| owner_of[w[:thread]] = w[:owner] if w[:owner] }
+
+    # Every thread waits for at most one lock, so the graph is functional: follow
+    # the owner chain from each waiting thread and stop when it loops.
+    cycles = []
+    seen = {}
+    waits.map { |w| w[:thread] }.uniq.each do |start|
+      next if seen[start]
+
+      path = []
+      pos = {}
+      node = start
+      while node && !seen[node] && !pos[node]
+        pos[node] = path.size
+        path << node
+        node = owner_of[node]
+      end
+      if node && pos[node]
+        cycles << path[pos[node]..]
+      end
+      path.each { |t| seen[t] = true }
+    end
+
+    deadlocked_threads = cycles.flatten.uniq
+    hold_and_wait = waits.any? { |w| holds[w[:thread]]&.any? }
+    risk_level = if cycles.any?
+                   'high'
+                 elsif hold_and_wait
+                   'elevated'
+                 elsif waits.any?
+                   'low'
+                 else
+                   'none'
+                 end
+
+    detection_source = if waits.any?
+                        'registered_mutex_waits'
+                      elsif registered_mutexes.any?
+                        'registered_mutexes'
+                      elsif holds.any?
+                        'thread_owned_mutexes'
+                      else
+                        'none'
+                      end
+    detection = detection_source == 'none' ? 'unavailable' : 'heuristic'
+
+    waiting_threads = waits.map do |w|
+      {
+        thread_id: w[:thread].object_id,
+        thread_name: (w[:thread].name rescue nil),
+        waiting_on_lock: w[:lock],
+        lock_owner: w[:owner]&.object_id,
+        lock_owner_name: (w[:owner]&.name rescue nil),
+        wait_ms: w[:wait_ms]
+      }
+    end
+
+    deadlocked = deadlocked_threads.map do |t|
+      wait = waiting_on[t]
+      {
+        name: (t.name rescue nil) || t.to_s,
+        thread_id: t.object_id,
+        state: t.status,
+        waiting_on_lock: wait && wait[:lock],
+        lock_owner: wait && wait[:owner]&.object_id,
+        lock_owner_name: wait && (wait[:owner]&.name rescue nil),
+        stack_trace: begin
+          (t.backtrace || []).first(20)
+        rescue StandardError
+          []
+        end
+      }
+    end
+
     stuck_mutexes = registered_mutexes.select do |_name, m|
       m.respond_to?(:locked?) && m.locked?
     end.map { |name, _| name }
 
-    deadlock_detected = potential_cycles.any?
+    recommendation =
+      if cycles.any?
+        names = deadlocked.map { |t| t[:name] }.uniq
+        "Deadlock: #{names.join(', ')} each hold a lock another thread waits for " \
+        "(#{waiting_threads.select { |w| deadlocked_threads.any? { |t| t.object_id == w[:thread_id] } }.map { |w| "#{w[:waiting_on_lock]} held by #{w[:lock_owner_name] || w[:lock_owner]}" }.uniq.join('; ')}). " \
+        'Use one lock order everywhere (acquire the locks in the same order in every thread), or release before waiting.'
+      elsif hold_and_wait
+        holders = waits.select { |w| holds[w[:thread]]&.any? }
+                       .map { |w| "#{w[:thread].name || w[:thread].object_id} holds #{holds[w[:thread]].join(', ')} while waiting for #{w[:lock]}" }
+        "Lock-order risk: #{holders.uniq.join('; ')}. Acquire the locks in one order everywhere to rule out a deadlock."
+      elsif waits.any?
+        "#{waits.size} thread(s) waiting for a lock, no circular wait."
+      elsif registered_mutexes.any?
+        'No deadlock patterns detected among the registered mutexes.'
+      else
+        'No deadlock patterns detected. Register mutexes with DebugAgent.register_mutex(:name, mutex) to make waits and holders visible.'
+      end
 
     {
-      deadlock_detected: deadlock_detected,
-      blocked_thread_count: blocked_count,
+      deadlock_detected: cycles.any?,
+      detection: detection,
+      blocked_thread_count: waits.size,
+      deadlocked_threads: deadlocked,
+      waiting_threads: waiting_threads,
+      cycle_count: cycles.size,
+      risk_level: risk_level,
+      recommendation: recommendation,
       blocked_threads: thread_states.first(50),
       potential_cycles: potential_cycles,
       stuck_mutexes: stuck_mutexes,
       registered_mutexes: registered_mutexes.keys,
-      recommendation: if deadlock_detected
-                        'Deadlock risk detected. Review lock ordering — ensure consistent ' \
-                          'acquisition order across all mutexes.'
-                      elsif blocked_count > 0
-                        "#{blocked_count} thread(s) blocking on locks but no circular dependency detected."
-                      else
-                        'No deadlock patterns detected.'
-                      end
+      engine: RUBY_ENGINE,
+      detection_source: detection_source
     }
   rescue => e
     { error: e.message }
