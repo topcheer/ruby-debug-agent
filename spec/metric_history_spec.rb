@@ -477,9 +477,12 @@ RSpec.describe 'flight recorder (metric history and trends)' do
 
   describe 'counters' do
     it 'advances by the expected deltas in the HTTP tracker and the error recorder' do
-      history.clock = DebugAgent::MetricHistory::DEFAULT_CLOCK # a moving clock for cpu_percent
+      # A moving clock for cpu_percent that lands every sample on a new tick (the
+      # real clock has millisecond resolution; two samples in the same millisecond
+      # leave the interval at zero and cpu_percent nil).
+      tick = [BASE_TS]
+      history.clock = -> { tick[0] += 7 }
       before = history.collect_sample
-      sleep 0.005 # a measurable interval for cpu_percent
       tracker = DebugAgent::HttpRequestTracker
       tracker.record('GET', '/ok', 200, 5, 'c')
       tracker.record('GET', '/boom', 500, 25, 'c')

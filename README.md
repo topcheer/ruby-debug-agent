@@ -305,7 +305,7 @@ whatever is not cheaply readable is `null`.
 | Metric | Kind | Unit | Meaning on Ruby |
 |--------|------|------|-----------------|
 | `rss_bytes` | gauge | bytes | Current resident set size from `/proc/self/statm` (Linux); peak resident set size via getrusage `ru_maxrss` (Fiddle) on macOS; `null` elsewhere (never a `ps` on a timer) |
-| `heap_used_bytes` | gauge | bytes | `ObjectSpace.memsize_of_all`: bytes in use by Ruby objects |
+| `heap_used_bytes` | gauge | bytes | Estimated bytes in use by live Ruby object slots: `GC.stat[:heap_live_slots]` × slot size (40 bytes), read in microseconds without walking the heap (bytes allocated outside the slots are not included). The sampler never calls `ObjectSpace.memsize_of_all`, which visits every object while holding the GVL; `get_memory_size` reports that exact figure on demand |
 | `cpu_percent` | per interval | percent of one core | `Process.times` (user+system) delta over the interval; 100 = one full core, can exceed 100 |
 | `thread_count` | gauge | count | `Thread.list.size`: Ruby threads, the runtime's equivalent of OS threads |
 | `open_fds` | gauge | count | `/proc/self/fd` on Linux, `/dev/fd` on macOS; `null` elsewhere |

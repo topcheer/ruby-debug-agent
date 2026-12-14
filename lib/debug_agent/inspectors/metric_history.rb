@@ -122,7 +122,9 @@ module DebugAgent
             'Resident set size of the process (Linux /proc/self/statm; peak resident set size via getrusage ru_maxrss on macOS; null elsewhere)',
             :rss_bytes),
       gauge('heap_used_bytes', 'bytes',
-            'Bytes in use by Ruby objects (ObjectSpace.memsize_of_all)',
+            'Bytes in use by live Ruby object slots, estimated as GC.stat[:heap_live_slots] x slot size ' \
+            '(40 bytes) without walking the heap; bytes allocated outside the slots are not included. ' \
+            'get_memory_size reports the exact memsize_of_all figure on demand',
             :heap_used_bytes),
       MetricDef.new(
         name: 'cpu_percent', kind: 'per_interval', unit: 'percent_of_one_core',
@@ -448,11 +450,29 @@ module DebugAgent
         end
       end
 
+      # Bytes in use by live Ruby object slots, estimated from GC.stat without
+      # walking the heap. ObjectSpace.memsize_of_all visits every object while
+      # holding the GVL (about 126 ms on an 8-million-slot heap, on every tick),
+      # so the timer-driven sampler never calls it; get_memory_size still
+      # reports the exact figure on demand under its tool timeout. A slot is
+      # RVALUE_SIZE bytes (BASE_SLOT_SIZE from Ruby 3.4); bytes allocated
+      # outside the slots (string buffers, iv tables) are not included.
       def heap_used_bytes
-        return nil unless defined?(::ObjectSpace) && ::ObjectSpace.respond_to?(:memsize_of_all)
+        stats = GC.stat
+        return nil unless stats.key?(:heap_live_slots)
 
-        ::ObjectSpace.memsize_of_all.to_f
+        slot = slot_size
+        return nil unless slot
+
+        (stats[:heap_live_slots] * slot).to_f
       rescue StandardError
+        nil
+      end
+
+      def slot_size
+        consts = GC::INTERNAL_CONSTANTS
+        consts[:RVALUE_SIZE] || consts[:BASE_SLOT_SIZE]
+      rescue StandardError, NameError
         nil
       end
 
