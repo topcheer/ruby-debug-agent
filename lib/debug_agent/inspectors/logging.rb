@@ -113,11 +113,11 @@ module DebugAgent
   register_tool('get_log_buffer',
                 'Return recent log entries captured from the built-in ring buffer (last 1000 entries, ' \
                 'Logger#add and << are auto-wrapped), newest first, filtered by level, source, text and age',
-                limit: { type: 'integer', description: 'Max number of entries to return (1 to 200, default 50)', required: false },
+                limit: { type: 'integer', description: 'Max number of entries to return (1 to 200, default 20)', required: false },
                 level: { type: 'string', description: 'The lowest level to return: debug, info, warn, error, fatal', required: false },
                 source: { type: 'string', description: 'Only this logger (its registered name or progname)', required: false },
                 contains: { type: 'string', description: 'Only entries whose message holds this text (case-insensitive)', required: false },
-                since_seconds: { type: 'integer', description: 'Only entries newer than this many seconds', required: false }) do |limit: 50, level: nil, source: nil, contains: nil, since_seconds: nil|
+                since_seconds: { type: 'integer', description: 'Only entries newer than this many seconds', required: false }) do |limit: 20, level: nil, source: nil, contains: nil, since_seconds: nil|
     entries = @log_buffer_lock.synchronize { @log_buffer.dup }
     total = entries.size
 
@@ -126,7 +126,7 @@ module DebugAgent
       source: source.nil? || source.to_s.empty? ? nil : source.to_s,
       contains: contains.nil? || contains.to_s.empty? ? nil : contains.to_s,
       since_seconds: since_seconds.nil? || since_seconds.to_s.empty? ? nil : since_seconds.to_i,
-      limit: ToolTimeout.clamp_int(limit, 1, 200, 50)
+      limit: ToolTimeout.clamp_int(limit, 1, 200, 20)
     }
 
     min_level = filters[:level] ? LOG_LEVEL_INDEX[filters[:level].upcase] : nil

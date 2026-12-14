@@ -37,7 +37,7 @@ RSpec.describe 'M8 rework: get_log_buffer' do
 
     expect(res).to include('total' => 0, 'returned' => 0, 'entries' => [], 'capacity' => 1000,
                            'total_captured' => 0, 'registered_logger_count' => 0, 'capture' => 'Logger#add / <<')
-    expect(res['filters']).to eq('level' => nil, 'source' => nil, 'contains' => nil, 'since_seconds' => nil, 'limit' => 50)
+    expect(res['filters']).to eq('level' => nil, 'source' => nil, 'contains' => nil, 'since_seconds' => nil, 'limit' => 20)
     expect(res['capture_active']).to be(true)
   end
 
@@ -67,7 +67,7 @@ RSpec.describe 'M8 rework: get_log_buffer' do
     res = execute(level: 'warn')
     expect(res).to include('total' => 4, 'returned' => 2)
     expect(res['entries'].map { |e| e['level'] }).to eq(%w[error warn])
-    expect(res['filters']).to include('level' => 'warn', 'limit' => 50)
+    expect(res['filters']).to include('level' => 'warn', 'limit' => 20)
 
     expect(execute(source: 'other')['entries'].map { |e| e['source'] }).to eq(['other'])
     expect(execute(contains: 'care')['entries'].map { |e| e['message'] }).to eq(['a WARN line about CARE'])
@@ -76,8 +76,12 @@ RSpec.describe 'M8 rework: get_log_buffer' do
     expect(recent['entries'].map { |e| e['message'] }).not_to include('an old line')
     expect(execute(limit: 2)['returned']).to eq(2)
     expect(execute(limit: 999)['filters']).to include('limit' => 200)
+    # the default is 20 (leader's ruling: about 5 KB, inside the default result budget)
+    expect(execute({})['returned']).to be <= 20
+    schema_limit = DebugAgent.registry.all_schemas.find { |s| s['function']['name'] == 'get_log_buffer' }['function']['parameters']['properties']['limit']
+    expect(schema_limit['description']).to include('default 20')
     expect(execute(level: 'warn', source: 'app', contains: 'line', since_seconds: 60)['filters'])
-      .to eq('level' => 'warn', 'source' => 'app', 'contains' => 'line', 'since_seconds' => 60, 'limit' => 50)
+      .to eq('level' => 'warn', 'source' => 'app', 'contains' => 'line', 'since_seconds' => 60, 'limit' => 20)
   end
 
   it 'caps the buffer at 1000 entries and a message at 2000 characters' do

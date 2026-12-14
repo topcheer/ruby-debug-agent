@@ -258,7 +258,7 @@ reports `available: false` with a reason elsewhere; a missing file leaves its fi
 ### Logging Inspector
 | Tool | Description |
 |------|-------------|
-| `get_log_buffer` | Recent log entries from the built-in ring buffer (last 1000 entries, 2000 characters per message, newest first): level, source (`DebugAgent.register_logger` name or progname), message, exception; filters `level`, `source`, `contains`, `since_seconds`, `limit` |
+| `get_log_buffer` | Recent log entries from the built-in ring buffer (last 1000 entries, 2000 characters per message, newest first, 20 entries per call by default): level, source (`DebugAgent.register_logger` name or progname), message, exception; filters `level`, `source`, `contains`, `since_seconds`, `limit` |
 | `get_logger_info` | Current log level and configuration for registered loggers |
 | `set_log_level` | Dynamically set the log level for a registered logger *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |
 
