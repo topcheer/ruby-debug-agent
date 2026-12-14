@@ -44,6 +44,7 @@ module DebugAgent
     # Test helper: also forget the last profile, so a fresh example has none.
     def reset_cpu_profile_for_test
       stop_cpu_profile_for_test
+      DebugAgent::SamplerSlot.release(:cpu_profile)
       @cpu_profile_lock.synchronize do
         @cpu_profile_data = nil
         @cpu_profile_thread = nil
@@ -70,6 +71,10 @@ module DebugAgent
         end
 
         @cpu_profile_running = true
+        unless DebugAgent::SamplerSlot.try_acquire(:cpu_profile)
+          @cpu_profile_running = false
+          next({ running: true, busy: DebugAgent::SamplerSlot.holder_label, duration: nil, started_at: nil, backend: backend })
+        end
         @cpu_profile_data = nil
         @cpu_profile_duration = duration
         @cpu_profile_started_at = Time.now.utc.iso8601
@@ -90,6 +95,17 @@ module DebugAgent
       total_samples: nil,
       unique_stacks: nil
     }
+
+    if started[:busy]
+      next platform.merge(
+        status: 'not_started',
+        active: false,
+        duration_seconds: nil,
+        started_at: nil,
+        message: "not started: #{started[:busy]} is running (one sampler at a time); call again when it has stopped.",
+        error: nil
+      )
+    end
 
     if started[:running]
       next platform.merge(
@@ -112,6 +128,7 @@ module DebugAgent
     )
   rescue => e
     @cpu_profile_lock.synchronize { @cpu_profile_running = false }
+    DebugAgent::SamplerSlot.release(:cpu_profile)
     { status: 'error', active: false, duration_seconds: nil, started_at: nil, message: nil, error: e.message }
   end
 
@@ -152,6 +169,7 @@ module DebugAgent
     end
   ensure
     @cpu_profile_lock.synchronize { @cpu_profile_running = false }
+    DebugAgent::SamplerSlot.release(:cpu_profile)
   end
 
   def self.stop_requested?

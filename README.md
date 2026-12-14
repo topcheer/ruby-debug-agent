@@ -356,7 +356,7 @@ without an engine.
 |------|-------------|
 | `get_lock_contention` | Mutex contention stats (wait time, hold time, acquisition count) |
 | `detect_deadlock` | Deadlock detection from the real wait graph of registered mutexes (`DebugAgent.register_mutex`): thread -> lock -> holder cycles, hold-and-wait risk, every waiting thread with its lock, owner and wait time; a backtrace scan stays as a hint |
-| `get_gvl_stats` | Global VM Lock (GVL) stats for Ruby 3.2+: GVL wait time, thread switch count, GC profiler data, and VM statistics |
+| `get_gvl_stats` | GVL stats: over a window (`duration_seconds` 1-30, default 5) a sampled estimate of the share of time runnable threads waited for the GVL (`gvl_wait_ratio`, every 10 ms, per thread too; it says it is sampled), plus thread counts, VM counters, GC figures and CPU clocks |
 | `get_yjit_stats` | YJIT statistics: whether YJIT is enabled in this process and, when it is, every figure of `RubyVM::YJIT.runtime_stats` (code size, allocations, invalidations, ...); with YJIT off it says how to start with `--yjit` |
 
 ### Database Migration Inspector
@@ -505,7 +505,7 @@ end
 
 ### Tool timeouts, parameter caps, and concurrency
 
-- **Registry backstop**: every tool invocation runs on a bounded, reusable worker pool (max 16 workers) with a hard deadline (`DEBUG_AGENT_TOOL_TIMEOUT_SECONDS`, default `30`s; `take_heap_snapshot` declares `120`s, `get_object_allocations` `60`s). Exceeding the deadline returns `{"error": "tool '<name>' timed out after <N> seconds"}` without holding up the conversation or growing threads without bound; once all worker slots are occupied by stuck tools, additional calls are cleanly rejected.
+- **Registry backstop**: every tool invocation runs on a bounded, reusable worker pool (max 16 workers) with a hard deadline (`DEBUG_AGENT_TOOL_TIMEOUT_SECONDS`, default `30`s; `take_heap_snapshot` declares `120`s, `get_object_allocations` `60`s, `get_gvl_stats` `35`s). Exceeding the deadline returns `{"error": "tool '<name>' timed out after <N> seconds"}` without holding up the conversation or growing threads without bound; once all worker slots are occupied by stuck tools, additional calls are cleanly rejected.
 - **In-tool timeouts & clamped parameters**:
   - `test_endpoint` / `batch_test_endpoints`: 5s connect, 10s read/write, 15s total per request; batch capped at 20 entries and 25s total budget.
   - `start_cpu_profile`: `duration_seconds` clamped to `1..120` (it returns at once and profiles in the background, so it runs under the default deadline); `get_top_functions`: `limit` clamped to `1..200`.
@@ -514,6 +514,8 @@ end
   - `get_health_status` / `get_health_detail`: each host health-check callback capped at 5s.
   - `get_object_count_by_class`: `top_n` clamped to `1..200`.
   - `get_object_allocations`: `window_seconds` clamped to `1..30`, `top_n` to `1..200`.
+  - `get_gvl_stats`: `duration_seconds` clamped to `1..30`.
+- **One sampler at a time**: `start_cpu_profile`, `get_object_allocations` and `get_gvl_stats` share one sampler slot. A call that finds another sampler running does not start and answers with a `message` naming it (`status: not_started` for the CPU profile), never an error.
   - `trigger_gc` / `force_gc`: mutating-tool gate plus 10s per-tool cooldown.
   - Subprocess helpers (`ps`, `df`, `netstat`): hard timeout (5s / 2s) with process termination and reaping.
 - **Concurrency**: when the model requests multiple tool calls in a single turn, contiguous read-only calls run concurrently (up to 4 in parallel) with results returned in original call order; mutating tool calls always execute strictly serially.

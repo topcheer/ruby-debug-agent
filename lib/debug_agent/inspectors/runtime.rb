@@ -182,6 +182,24 @@ module DebugAgent
                 timeout_seconds: 60) do |window_seconds: 5, top_n: 20, trace_sites: false|
     window = ToolTimeout.clamp_int(window_seconds, 1, MAX_ALLOCATION_WINDOW_SECONDS, 5)
     lim = ToolTimeout.clamp_int(top_n, 1, MAX_ALLOCATION_TOP_N, 20)
+
+    # One sampler at a time (M8 step 3): the CPU profile and the GVL sampling
+    # share the slot with this window. Taken: nothing is measured, and the
+    # answer says so instead of failing.
+    unless DebugAgent::SamplerSlot.try_acquire(:allocations)
+      next not_measured_allocations(window, lim, DebugAgent::SamplerSlot.holder_label)
+    end
+    begin
+      measure_object_allocations(window, lim, trace_sites)
+    ensure
+      DebugAgent::SamplerSlot.release(:allocations)
+    end
+  rescue => e
+    { error: e.message }
+  end
+
+  # The window itself; the caller holds the sampler slot.
+  def self.measure_object_allocations(window, lim, trace_sites)
     since = Time.now.utc.iso8601
 
     before_allocated = GC.stat[:total_allocated_objects]
@@ -257,8 +275,20 @@ module DebugAgent
       tracing_overhead_note: ALLOCATION_TRACING_NOTE,
       slot_estimate_bytes: slot_size
     }
-  rescue => e
-    { error: e.message }
+  end
+
+  # get_object_allocations when another sampler holds the slot: every key is
+  # there, nothing was measured.
+  def self.not_measured_allocations(window, lim, holder_label)
+    {
+      total_allocated_objects: GC.stat[:total_allocated_objects], allocated_delta: nil, live_objects: nil,
+      top_classes: [], top_sites: nil, agent_sites_excluded: nil, window_seconds: window, tracing_enabled: false,
+      message: "not measured: #{holder_label} is running (one sampler at a time); call again when it has stopped.",
+      available: true, since: nil, total_bytes: nil, sampled: false, sites: nil, truncated: false, error: nil,
+      site_count: nil, bytes_basis: ALLOCATION_BYTES_BASIS, tracer: nil, by_class: [],
+      total_objects: nil, by_type: [], engine: RUBY_ENGINE, ruby_version: RUBY_VERSION,
+      tracing_overhead_note: ALLOCATION_TRACING_NOTE, slot_estimate_bytes: slot_size_bytes
+    }
   end
 
   # The slot size of this Ruby (the RVALUE size, 40 bytes on 64-bit MRI).

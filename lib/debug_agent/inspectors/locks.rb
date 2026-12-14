@@ -288,9 +288,69 @@ module DebugAgent
     { error: e.message }
   end
 
+  # M8 step 3: the sampled estimate of the GVL wait. Every GVL_SAMPLE_INTERVAL_MS
+  # the thread that measures looks at Thread.list: a thread whose status is
+  # "run" while another thread runs is runnable and waiting for the GVL. The
+  # ratio is (runnable threads other than the running one) over (those plus the
+  # running one), averaged over the samples: the share of runnable-thread time
+  # spent waiting for the GVL. An estimate: a thread that became runnable
+  # between two samples is not seen, one that got the GVL in between is counted
+  # as waiting.
+  GVL_SAMPLE_INTERVAL_MS = 10
+  MAX_GVL_SAMPLE_SECONDS = 30
+  GVL_MEASURE_NOTE = 'sampled estimate: every 10 ms the threads with status "run" other than the running one ' \
+                     'are counted as waiting for the GVL; gvl_wait_ratio is their share of runnable-thread time ' \
+                     'over the window, per_thread the share per thread'.freeze
+
+  def self.sample_gvl_wait(window_seconds, since)
+    me = Thread.current
+    interval = GVL_SAMPLE_INTERVAL_MS / 1000.0
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + window_seconds
+    ctx = ToolTimeout.current_context
+    samples = 0
+    waiting = 0
+    runnable_total = 0
+    seen = {}
+
+    while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      break if ctx&.cancelled?
+
+      runnable = Thread.list.select { |t| !t.equal?(me) && t.alive? && t.status == 'run' }
+      samples += 1
+      runnable.each do |t|
+        seen[t] ||= { thread_id: t.object_id, thread_name: (t.name rescue nil), runnable_samples: 0 }
+        seen[t][:runnable_samples] += 1
+      end
+      waiting += runnable.size
+      runnable_total += runnable.size + 1
+      sleep(interval)
+    end
+
+    ratio = runnable_total.zero? ? 0.0 : (waiting.to_f / runnable_total).round(4)
+    {
+      gvl_wait_ratio: samples.zero? ? nil : ratio,
+      sample_count: samples,
+      sample_interval_ms: GVL_SAMPLE_INTERVAL_MS,
+      window_seconds: window_seconds,
+      since: since,
+      sampled: samples.positive?,
+      per_thread: seen.values.map do |h|
+        h.merge(samples: samples, gvl_wait_ratio: samples.zero? ? nil : (h[:runnable_samples].to_f / samples).round(4))
+      end.sort_by { |h| -(h[:gvl_wait_ratio] || 0) },
+      measure: GVL_MEASURE_NOTE,
+      message: nil
+    }
+  end
+
   register_tool('get_gvl_stats',
-                'Global VM Lock (GVL) stats for Ruby 3.2+: GVL wait time, thread switch ' \
-                'count, GC profiler data, and VM statistics') do
+                'Global VM Lock (GVL) stats: over a window (duration_seconds, 1-30, default 5) a sampled estimate ' \
+                'of the share of time runnable threads waited for the GVL (every 10 ms), plus thread counts, ' \
+                'VM counters, GC figures and CPU clocks',
+                duration_seconds: { type: 'integer', description: 'Sampling window in seconds (1 to 30, default 5)', required: false },
+                timeout_seconds: 35) do |duration_seconds: 5|
+    window = ToolTimeout.clamp_int(duration_seconds, 1, MAX_GVL_SAMPLE_SECONDS, 5)
+    since = Time.now.utc.iso8601
+
     stats = {
       ruby_version: RUBY_VERSION,
       platform: RUBY_PLATFORM,
@@ -303,7 +363,7 @@ module DebugAgent
     begin
       if RubyVM.respond_to?(:stat)
         vm_stat = RubyVM.stat
-        stats[:vm_stats] = vm_stat.select { |k, _| 
+        stats[:vm_stats] = vm_stat.select { |k, _|
           %i[instruction_sequence_count constant_cache_count constant_cache_invalidations_count
              global_method_state global_constant_count].include?(k)
         }
@@ -374,7 +434,30 @@ module DebugAgent
     stats[:total_backtrace_depth] = total_bt_depth
     stats[:avg_backtrace_depth] = Thread.list.empty? ? 0 : (total_bt_depth / Thread.list.size)
 
-    stats
+    # The sampled estimate (M8 step 3), unless another sampler is running: the
+    # CPU profile and the allocation window share the slot with it.
+    sampled = {
+      gvl_wait_ratio: nil,
+      sample_count: 0,
+      sample_interval_ms: GVL_SAMPLE_INTERVAL_MS,
+      window_seconds: nil,
+      since: nil,
+      sampled: false,
+      per_thread: [],
+      measure: GVL_MEASURE_NOTE,
+      message: nil
+    }
+    if DebugAgent::SamplerSlot.try_acquire(:gvl_sampling)
+      begin
+        sampled = sample_gvl_wait(window, since)
+      ensure
+        DebugAgent::SamplerSlot.release(:gvl_sampling)
+      end
+    else
+      sampled[:message] = "not sampled: #{DebugAgent::SamplerSlot.holder_label} is running; call again when it has stopped."
+    end
+
+    stats.merge(sampled).merge(error: nil)
   rescue => e
     { error: e.message }
   end
