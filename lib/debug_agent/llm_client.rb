@@ -94,55 +94,70 @@ module DebugAgent
         finish_reason = nil
         usage = nil
 
+        # One SSE line, wherever its bytes arrived. Both "\n" and "\r\n" end a line.
+        handle_line = lambda do |raw_line|
+          line = raw_line.delete_suffix("\r")
+          next unless line.start_with?('data: ')
+
+          data_str = line[6..]
+          next if data_str.strip == '[DONE]'
+
+          begin
+            parsed = JSON.parse(data_str)
+          rescue JSON::ParserError
+            next
+          end
+
+          if parsed['usage'] && parsed['usage']['prompt_tokens']
+            usage = parsed['usage']
+          end
+
+          choices = parsed['choices'] || []
+          next if choices.empty?
+
+          choice = choices[0]
+          delta = choice['delta'] || {}
+
+          if delta['content'] && !delta['content'].empty?
+            handler.on_content(delta['content'])
+          end
+
+          if delta['tool_calls']
+            delta['tool_calls'].each do |tc|
+              idx = tc['index'] || 0
+              tool_call_map[idx] ||= { 'id' => '', 'type' => 'function', 'function' => { 'name' => '', 'arguments' => '' } }
+              entry = tool_call_map[idx]
+              entry['id'] = tc['id'] if tc['id']
+              entry['type'] = tc['type'] if tc['type']
+              fn = tc['function'] || {}
+              entry['function']['name'] += fn['name'] if fn['name']
+              entry['function']['arguments'] += fn['arguments'] if fn['arguments']
+            end
+          end
+
+          finish_reason = choice['finish_reason'] if choice['finish_reason']
+        end
+
         http.request(request) do |response|
           if response.code.to_i >= 400
             err_body = response.read_body
             raise RetriableError.new(response.code.to_i, "HTTP #{response.code}: #{err_body}")
           end
 
+          # read_body hands over arbitrary byte ranges: a line is only complete once
+          # its newline has arrived, so the partial last line of a chunk is kept and
+          # put in front of the next chunk. Whatever is left when the stream ends is
+          # handled as the final line. Chunks are kept in binary (as Net::HTTP
+          # delivers them) so a multi-byte character cut in two is reassembled
+          # before anything looks at its encoding.
+          buffer = +''.b
           response.read_body do |chunk|
-            chunk.split("\n").each do |line|
-              next unless line.start_with?('data: ')
-
-              data_str = line[6..]
-              next if data_str.strip == '[DONE]'
-
-              begin
-                parsed = JSON.parse(data_str)
-              rescue JSON::ParserError
-                next
-              end
-
-              if parsed['usage'] && parsed['usage']['prompt_tokens']
-                usage = parsed['usage']
-              end
-
-              choices = parsed['choices'] || []
-              next if choices.empty?
-
-              choice = choices[0]
-              delta = choice['delta'] || {}
-
-              if delta['content'] && !delta['content'].empty?
-                handler.on_content(delta['content'])
-              end
-
-              if delta['tool_calls']
-                delta['tool_calls'].each do |tc|
-                  idx = tc['index'] || 0
-                  tool_call_map[idx] ||= { 'id' => '', 'type' => 'function', 'function' => { 'name' => '', 'arguments' => '' } }
-                  entry = tool_call_map[idx]
-                  entry['id'] = tc['id'] if tc['id']
-                  entry['type'] = tc['type'] if tc['type']
-                  fn = tc['function'] || {}
-                  entry['function']['name'] += fn['name'] if fn['name']
-                  entry['function']['arguments'] += fn['arguments'] if fn['arguments']
-                end
-              end
-
-              finish_reason = choice['finish_reason'] if choice['finish_reason']
-            end
+            buffer << chunk.b
+            lines = buffer.split("\n", -1)
+            buffer = lines.pop
+            lines.each { |line| handle_line.call(line) }
           end
+          handle_line.call(buffer) unless buffer.empty?
         end
 
         tool_calls = tool_call_map.keys.sort.map { |k| tool_call_map[k] }.select { |tc| tc['function']['name'] && !tc['function']['name'].empty? }
