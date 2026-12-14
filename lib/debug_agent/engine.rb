@@ -30,7 +30,7 @@ module DebugAgent
   end
 
   class DebugEngine
-    CANCELLED_TOOL_RESULT = '{"error":"cancelled by user"}'.freeze
+    CANCELLED_TOOL_RESULT = '{"error": "cancelled by user"}'.freeze
 
     attr_reader :tools
 
@@ -64,13 +64,13 @@ module DebugAgent
       @prompt_builder.build
     end
 
-    # Runs one user turn. An optional +cancel_signal+ (or a callback exposing
-    # #cancel_signal, as SseCallback does for HTTP requests) lets the engine
-    # stop at checkpoints without interrupting an in-flight model or tool call
-    # (C1.4, C1.6, C1.7). Library callers passing no signal see no change.
-    def chat(message, session_id = 'default', callback = nil, cancel_signal: nil)
+    # Runs one user turn. A middleware-owned callback exposing #cancel_signal
+    # (such as SseCallback) lets the engine stop at checkpoints without
+    # interrupting an in-flight model or tool call (C1.4, C1.6, C1.7).
+    # Library callers passing no cancel-capable callback see no change.
+    def chat(message, session_id = 'default', callback = nil)
       callback ||= ChatCallback.new
-      signal = cancel_signal || (callback.respond_to?(:cancel_signal) ? callback.cancel_signal : nil)
+      signal = callback.respond_to?(:cancel_signal) ? callback.cancel_signal : nil
 
       session = get_or_create_session(session_id)
       session.add_message({ 'role' => 'user', 'content' => message })

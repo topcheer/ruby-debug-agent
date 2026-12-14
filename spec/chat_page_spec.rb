@@ -89,5 +89,28 @@ RSpec.describe DebugAgent::ChatPage do
       expect(html).to match(/overflow-x:\s*auto/)
       expect(html).to match(/-webkit-overflow-scrolling:\s*touch/)
     end
+
+    it 'C2.1: defines built-in highlight(code, lang)' do
+      expect(html).to include('function highlight(code, lang)')
+    end
+
+    it 'C2.2 C2.6: includes all seven tok- classes in script and CSS' do
+      %w[tok-k tok-s tok-n tok-c tok-t tok-l tok-f].each do |cls|
+        expect(html).to include("'#{cls}'")
+        expect(html).to include(".md pre code .#{cls} {")
+      end
+    end
+
+    it 'C2.3: caps syntax highlighting at 20000 characters and highlights on finalize' do
+      expect(html).to include('20000')
+      expect(html).to include('renderMarkdown(currentAgentContent._rawText, true)')
+    end
+
+    it 'C3.5: ellipsizes tool names on one line and collapses overflow badges into +N' do
+      expect(html).to include('text-overflow: ellipsis')
+      expect(html).to include('function updateToolBadgesCollapse(')
+      expect(html).to include('tool-badge-more')
+      expect(html).to include('tool-badge-hidden')
+    end
   end
 end

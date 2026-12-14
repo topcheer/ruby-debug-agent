@@ -198,6 +198,7 @@ RSpec.describe 'M7 server-side stop generation (C1.4-C1.7)' do
       expect(tool_msgs.map { |m| m['tool_call_id'] }).to eq(%w[call_0 call_1 call_2 call_3 call_4])
       expect(JSON.parse(tool_msgs[0]['content'])).to eq('idx' => 0)
       tool_msgs[1..4].each do |msg|
+        expect(msg['content']).to eq('{"error": "cancelled by user"}')
         expect(JSON.parse(msg['content'])).to eq('error' => 'cancelled by user')
       end
       # No final summary assistant message was added after the tool results.
@@ -255,7 +256,7 @@ RSpec.describe 'M7 server-side stop generation (C1.4-C1.7)' do
 
       tool_msgs = session.messages.select { |m| m['role'] == 'tool' }
       expect(tool_msgs.map { |m| m['tool_call_id'] }).to eq((0...12).map { |i| "call_#{i}" })
-      cancelled_count = tool_msgs.count { |m| JSON.parse(m['content']) == { 'error' => 'cancelled by user' } }
+      cancelled_count = tool_msgs.count { |m| m['content'] == '{"error": "cancelled by user"}' }
       expect(cancelled_count).to eq(8)
     end
 
@@ -363,12 +364,19 @@ RSpec.describe 'M7 server-side stop generation (C1.4-C1.7)' do
       tool_msgs = session.messages.select { |m| m['role'] == 'tool' }
       expect(tool_msgs.map { |m| m['tool_call_id'] }).to eq(%w[call_0 call_1])
       tool_msgs.each do |msg|
+        expect(msg['content']).to eq('{"error": "cancelled by user"}')
         expect(JSON.parse(msg['content'])).to eq('error' => 'cancelled by user')
       end
     end
   end
 
   describe 'C1.4 C1.7: library caller compatibility and Rack::Lint' do
+    it 'keeps DebugEngine#chat public signature unchanged (three parameters, no new keyword arg)' do
+      expect(DebugAgent::DebugEngine.instance_method(:chat).parameters).to eq(
+        [[:req, :message], [:opt, :session_id], [:opt, :callback]]
+      )
+    end
+
     it 'leaves direct engine.chat callers with no cancel flag unchanged' do
       engine = engine_with_fake_llm(hardening_config)
       cb = DebugAgent::ChatCallback.new
@@ -380,16 +388,14 @@ RSpec.describe 'M7 server-side stop generation (C1.4-C1.7)' do
       expect(engine.send(:get_or_create_session, 'm7-lib-normal').messages.map { |m| m['content'] }).to eq(%w[hello ok])
     end
 
-    it 'returns normally without raising when an explicit cancel_signal is already cancelled' do
+    it 'returns normally without raising when middleware SseCallback carries an already-cancelled signal' do
       engine = engine_with_fake_llm(hardening_config)
       sig = DebugAgent::ToolTimeout::CancelSignal.new
       sig.cancel!
-      cb = DebugAgent::ChatCallback.new
-      completed = false
-      cb.define_singleton_method(:on_complete) { completed = true }
+      cb = DebugAgent::SseCallback.new(cancel_signal: sig)
 
-      expect { engine.chat('hello', 'm7-lib-cancelled', cb, cancel_signal: sig) }.not_to raise_error
-      expect(completed).to be false
+      expect { engine.chat('hello', 'm7-lib-cancelled', cb) }.not_to raise_error
+      expect(cb.events).to be_empty
       expect(engine.instance_variable_get(:@llm).requests).to be_empty
     end
 
