@@ -198,6 +198,28 @@ module DebugAgent
     { error: e.message }
   end
 
+  # Was allocation tracing already on in the host? Ruby has no
+  # trace_object_allocations_enabled?. An object allocated right now carries
+  # an allocation record with the CURRENT GC generation only when tracing is
+  # on: a stale record left on a reused slot keeps the generation of the object
+  # that was freed, which is older than the GC count now (measured on 3.4:
+  # after a traced batch is freed, 20000 fresh objects carry a stale source
+  # file, none with the current generation). Returns [probe, tracing on].
+  def self.allocation_tracing_on?
+    unless defined?(::ObjectSpace) && ObjectSpace.respond_to?(:allocation_sourcefile) &&
+           ObjectSpace.respond_to?(:allocation_generation)
+      return [nil, false]
+    end
+
+    before = GC.count
+    probe = Object.new
+    after = GC.count
+    source = ObjectSpace.allocation_sourcefile(probe)
+    generation = ObjectSpace.allocation_generation(probe)
+    on = !source.nil? && (generation == before || generation == after)
+    [probe, on]
+  end
+
   # The window itself; the caller holds the sampler slot.
   def self.measure_object_allocations(window, lim, trace_sites)
     since = Time.now.utc.iso8601
@@ -205,13 +227,21 @@ module DebugAgent
     before_allocated = GC.stat[:total_allocated_objects]
     before_classes = live_objects_by_class
 
+    # Tracing the host switched on itself stays on: the tool only switches off
+    # what it switched on (it used to switch the host's tracing off).
+    _probe, host_tracing = allocation_tracing_on?
     tracing_started = false
-    if trace_sites == true && defined?(::ObjectSpace) && ObjectSpace.respond_to?(:trace_object_allocations_start)
+    tracer_source = nil
+    if host_tracing
+      tracer_source = 'host'
+    elsif trace_sites == true && defined?(::ObjectSpace) && ObjectSpace.respond_to?(:trace_object_allocations_start)
       begin
         ObjectSpace.trace_object_allocations_start
         tracing_started = true
+        tracer_source = 'tool'
       rescue StandardError
         tracing_started = false
+        tracer_source = nil
       end
     end
 
@@ -220,16 +250,19 @@ module DebugAgent
     # Off right after the window and BEFORE the runtime counters and the heap
     # walks below: nothing the tool itself allocates may be traced, otherwise the
     # tool's own GC.stat hash would be the only "hot site" on a quiet process.
-    sites = nil
-    excluded_sites = nil
-    site_count = nil
+    # Only the tracing this call started is switched off.
     if tracing_started
       begin
         ObjectSpace.trace_object_allocations_stop
       rescue StandardError
         nil
       end
-      sites, excluded_sites, site_count = allocation_sites(lim)
+    end
+    sites = nil
+    excluded_sites = nil
+    site_count = nil
+    if tracer_source && (trace_sites == true || host_tracing) && (tracing_started || host_tracing)
+      sites, excluded_sites, site_count = allocation_sites(lim) if trace_sites == true
     end
 
     after_allocated = GC.stat[:total_allocated_objects]
@@ -251,8 +284,16 @@ module DebugAgent
       top_sites: sites,
       agent_sites_excluded: excluded_sites,
       window_seconds: window,
-      tracing_enabled: tracing_started,
-      message: tracing_started ? nil : 'sites are collected only with trace_sites: true (allocation tracing slows every allocation down, so it runs for the window of this call only); the counts were measured.',
+      tracing_enabled: !tracer_source.nil?,
+      message: if host_tracing && trace_sites == true
+                'allocation tracing was already on in the host: the sites cover every allocation since the host switched it on, not only this window; the tool left the tracing on'
+              elsif host_tracing
+                'allocation tracing is on in the host (the tool left it on); sites are collected only with trace_sites: true'
+              elsif tracing_started
+                nil
+              else
+                'sites are collected only with trace_sites: true (allocation tracing slows every allocation down, so it runs for the window of this call only); the counts were measured.'
+              end,
       # The contract get_alloc_profile keys (M8 step 3): this tool is Ruby's alias.
       available: true,
       since: since,
@@ -265,7 +306,8 @@ module DebugAgent
       error: nil,
       site_count: site_count,
       bytes_basis: ALLOCATION_BYTES_BASIS,
-      tracer: tracing_started ? 'trace_object_allocations' : nil,
+      tracer: tracer_source ? 'trace_object_allocations' : nil,
+      tracer_source: tracer_source,
       by_class: top_classes,
       # The keys the tool always answered (K4).
       total_objects: counts.values.sum,
@@ -285,7 +327,7 @@ module DebugAgent
       top_classes: [], top_sites: nil, agent_sites_excluded: nil, window_seconds: window, tracing_enabled: false,
       message: "not measured: #{holder_label} is running (one sampler at a time); call again when it has stopped.",
       available: true, since: nil, total_bytes: nil, sampled: false, sites: nil, truncated: false, error: nil,
-      site_count: nil, bytes_basis: ALLOCATION_BYTES_BASIS, tracer: nil, by_class: [],
+      site_count: nil, bytes_basis: ALLOCATION_BYTES_BASIS, tracer: nil, tracer_source: nil, by_class: [],
       total_objects: nil, by_type: [], engine: RUBY_ENGINE, ruby_version: RUBY_VERSION,
       tracing_overhead_note: ALLOCATION_TRACING_NOTE, slot_estimate_bytes: slot_size_bytes
     }

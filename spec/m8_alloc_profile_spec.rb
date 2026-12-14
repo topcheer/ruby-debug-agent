@@ -49,7 +49,7 @@ RSpec.describe 'M8 step 3: get_alloc_profile keys on get_object_allocations' do
     keeper.clear
 
     expect(res).to include('available' => true, 'window_seconds' => 1, 'sampled' => false, 'truncated' => false,
-                           'tracer' => 'trace_object_allocations', 'message' => nil, 'error' => nil)
+                           'tracer' => 'trace_object_allocations', 'tracer_source' => 'tool', 'message' => nil, 'error' => nil)
     expect(res['since']).to match(/\A\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\dZ\z/)
     sites = res['sites']
     expect(sites).to be_an(Array)
@@ -97,6 +97,49 @@ RSpec.describe 'M8 step 3: get_alloc_profile keys on get_object_allocations' do
     expect(res['site_count']).to be >= 2
     expect(res['sites'].size).to eq(1)
     expect(res['truncated']).to be(true)
+  end
+
+  it 'leaves the host\'s own allocation tracing on and says the sites come from it' do
+    # The host switched tracing on itself (a memory_profiler-style gem). The
+    # tool has no enabled? method to ask; a fresh object carries a current
+    # generation allocation record only when tracing is on (see
+    # DebugAgent.allocation_tracing_on?).
+    ObjectSpace.trace_object_allocations_start
+    begin
+      expect(DebugAgent.allocation_tracing_on?[1]).to be(true)
+      res = execute(window_seconds: 1, trace_sites: true)
+
+      expect(res).to include('tracing_enabled' => true, 'tracer' => 'trace_object_allocations',
+                             'tracer_source' => 'host', 'error' => nil)
+      expect(res['message']).to include('host')
+      expect(res['sites']).to be_an(Array)
+      # still on after the call
+      expect(DebugAgent.allocation_tracing_on?[1]).to be(true)
+
+      counted = execute(window_seconds: 1)
+      expect(counted).to include('tracing_enabled' => true, 'tracer_source' => 'host', 'sites' => nil)
+      expect(DebugAgent.allocation_tracing_on?[1]).to be(true)
+    ensure
+      ObjectSpace.trace_object_allocations_stop
+    end
+    expect(DebugAgent.allocation_tracing_on?[1]).to be(false)
+  end
+
+  it 'does not mistake a stale allocation record on a reused slot for tracing being on' do
+    # After a traced batch is freed, fresh objects keep reporting the old
+    # source file; only the generation tells that the record is stale.
+    ObjectSpace.trace_object_allocations_start
+    batch = Array.new(20_000) { Object.new }
+    ObjectSpace.trace_object_allocations_stop
+    batch = nil
+    GC.start
+
+    stale = Array.new(2_000) { Object.new }.count { |o| !ObjectSpace.allocation_sourcefile(o).nil? }
+    expect(stale).to be > 0
+    expect(DebugAgent.allocation_tracing_on?[1]).to be(false)
+    res = execute(window_seconds: 1, trace_sites: true)
+    expect(res).to include('tracer_source' => 'tool')
+    expect(DebugAgent.allocation_tracing_on?[1]).to be(false)
   end
 
   it 'declares only the parameters the tool accepts (the contract get_alloc_profile maps its names onto them)' do
