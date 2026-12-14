@@ -52,6 +52,12 @@ end
 
 PORT = 'ruby-debug-agent'.freeze
 
+# A contract whose tool this port has under another name (the contract's
+# `aliases`): the dump entry is the contract's name, measured through the
+# port's tool. get_alloc_profile sites exist only with tracing on, so that
+# alias is called with trace_sites: true (M8 step 3, leader's instruction).
+ALIAS_EXTRA_ARGS = { 'get_alloc_profile' => { 'trace_sites' => true } }.freeze
+
 contracts = JSON.parse(File.read(contracts_path))
 owned = contracts.reject { |name, _| name.start_with?('_') }
                 .select { |_, contract| Array(contract['ports']).include?(PORT) }
@@ -64,16 +70,18 @@ callback = DebugAgent::ChatCallback.new
 
 dump = {}
 owned.sort.each do |name, contract|
-  tool = registry.get(name)
+  tool_name = (contract['aliases'] || {})[PORT] || name
+  tool = registry.get(tool_name)
   if tool.nil?
-    warn "#{PORT}: #{name} is contracted but not registered"
+    warn "#{PORT}: #{name} is contracted but not registered (looked for #{tool_name})"
     dump[name] = nil
     next
   end
 
   args = contract['sample_args'].is_a?(Hash) ? contract['sample_args'] : {}
+  args = args.merge(ALIAS_EXTRA_ARGS[name]) if ALIAS_EXTRA_ARGS.key?(name) && tool_name != name
   call = { 'id' => "call_#{name}", 'type' => 'function',
-           'function' => { 'name' => name, 'arguments' => JSON.generate(args) } }
+           'function' => { 'name' => tool_name, 'arguments' => JSON.generate(args) } }
   session = DebugAgent::ChatSession.new("m8-keys-#{name}", 0)
 
   content = begin
@@ -92,6 +100,9 @@ owned.sort.each do |name, contract|
   end
   warn "#{PORT}: #{name} answered no JSON object (#{content.inspect[0, 80]})" if keys.nil?
   dump[name] = keys
+  # An alias answer goes under the port's own tool name too: that is the name
+  # check.py looks the entry up by.
+  dump[tool_name] = keys if tool_name != name && !owned.key?(tool_name)
 end
 
 FileUtils.mkdir_p(File.dirname(File.expand_path(out_path)))

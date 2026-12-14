@@ -132,7 +132,8 @@ module DebugAgent
   # tracing was on do), aggregated by file, line, class and method. The VM's
   # own allocations (<internal:gc> and the like) and everything under the
   # agent's lib/ are left out: a result must not list allocations the agent
-  # itself made. Returns [sites, number of distinct sites left out].
+  # itself made. Returns [top sites (at most limit), number of distinct sites
+  # left out, number of distinct sites found], most allocations first.
   def self.allocation_sites(limit)
     agent_lib = File.expand_path('../..', __dir__)
     sites = Hash.new(0)
@@ -158,21 +159,30 @@ module DebugAgent
         nil
       end
     end
-    top = sites.sort_by { |_, count| -count }.first(limit).map do |(file, line, klass, method), count|
+    sorted = sites.sort_by { |_, count| -count }
+    top = sorted.first(limit).map do |(file, line, klass, method), count|
       { file: file, line: line, class: klass, method: method&.to_s, count: count }
     end
-    [top, excluded.size]
+    [top, excluded.size, sites.size]
   end
 
+  # The bytes figures of get_object_allocations (contract get_alloc_profile) are
+  # an estimate: Ruby reports the slot of an allocation, not its real size, and
+  # measuring that would mean walking the heap with memsize_of.
+  ALLOCATION_BYTES_BASIS = 'estimate: allocations x slot size (40 bytes); what a String, Array or ' \
+                           'other object holds beyond its slot is not included'.freeze
+
   register_tool('get_object_allocations',
-                'Measure object allocation over a window (window_seconds, 1-30): objects allocated during it, ' \
-                'how the live count per class moved, and, with trace_sites, where they were allocated',
+                'Measure object allocation over a window (window_seconds 1-30, default 5): objects allocated ' \
+                'during it, how the live count per class moved, and with trace_sites the sites (function, file, ' \
+                'line) with the most allocations, most first; bytes are an estimate',
                 window_seconds: { type: 'integer', description: 'Sampling window in seconds (1 to 30, default 5)', required: false },
                 top_n: { type: 'integer', description: 'Classes and sites to return (1 to 200, default 20)', required: false },
                 trace_sites: { type: 'boolean', description: 'Trace allocation sites during the window (slows allocation down for the window only)', required: false },
                 timeout_seconds: 60) do |window_seconds: 5, top_n: 20, trace_sites: false|
     window = ToolTimeout.clamp_int(window_seconds, 1, MAX_ALLOCATION_WINDOW_SECONDS, 5)
-    limit = ToolTimeout.clamp_int(top_n, 1, MAX_ALLOCATION_TOP_N, 20)
+    lim = ToolTimeout.clamp_int(top_n, 1, MAX_ALLOCATION_TOP_N, 20)
+    since = Time.now.utc.iso8601
 
     before_allocated = GC.stat[:total_allocated_objects]
     before_classes = live_objects_by_class
@@ -194,43 +204,65 @@ module DebugAgent
     # tool's own GC.stat hash would be the only "hot site" on a quiet process.
     sites = nil
     excluded_sites = nil
+    site_count = nil
     if tracing_started
       begin
         ObjectSpace.trace_object_allocations_stop
       rescue StandardError
         nil
       end
-      sites, excluded_sites = allocation_sites(limit)
+      sites, excluded_sites, site_count = allocation_sites(lim)
     end
 
     after_allocated = GC.stat[:total_allocated_objects]
     after_classes = live_objects_by_class
     after_live = live_object_count
+    slot_size = slot_size_bytes
+    allocated_delta = after_allocated - before_allocated
 
     top_classes = after_classes.sort_by { |name, count| -(count - before_classes[name]) }
-                               .first(limit)
+                               .first(lim)
                                .map { |name, count| { class: name, count: count, count_delta: count - before_classes[name] } }
 
     counts = ObjectSpace.count_objects
     {
       total_allocated_objects: after_allocated,
-      allocated_delta: after_allocated - before_allocated,
+      allocated_delta: allocated_delta,
       live_objects: after_live,
       top_classes: top_classes,
       top_sites: sites,
       agent_sites_excluded: excluded_sites,
       window_seconds: window,
       tracing_enabled: tracing_started,
-      message: nil,
+      message: tracing_started ? nil : 'sites are collected only with trace_sites: true (allocation tracing slows every allocation down, so it runs for the window of this call only); the counts were measured.',
+      # The contract get_alloc_profile keys (M8 step 3): this tool is Ruby's alias.
+      available: true,
+      since: since,
+      total_bytes: allocated_delta * slot_size,
+      sampled: false,
+      sites: sites&.map do |s|
+        { function: s[:method], file: s[:file], line: s[:line], bytes: s[:count] * slot_size, count: s[:count] }
+      end,
+      truncated: tracing_started ? site_count > lim : false,
+      error: nil,
+      site_count: site_count,
+      bytes_basis: ALLOCATION_BYTES_BASIS,
+      tracer: tracing_started ? 'trace_object_allocations' : nil,
+      by_class: top_classes,
       # The keys the tool always answered (K4).
       total_objects: counts.values.sum,
       by_type: counts.sort_by { |_, v| -v }.first(20).map { |k, v| { type: k, count: v } },
       engine: RUBY_ENGINE,
       ruby_version: RUBY_VERSION,
       tracing_overhead_note: ALLOCATION_TRACING_NOTE,
-      slot_estimate_bytes: (GC::INTERNAL_CONSTANTS[:RVALUE_SIZE] || GC::INTERNAL_CONSTANTS[:BASE_SLOT_SIZE])
+      slot_estimate_bytes: slot_size
     }
   rescue => e
     { error: e.message }
+  end
+
+  # The slot size of this Ruby (the RVALUE size, 40 bytes on 64-bit MRI).
+  def self.slot_size_bytes
+    (GC::INTERNAL_CONSTANTS[:RVALUE_SIZE] || GC::INTERNAL_CONSTANTS[:BASE_SLOT_SIZE])
   end
 end

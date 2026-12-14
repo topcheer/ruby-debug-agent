@@ -58,7 +58,9 @@ RSpec.describe 'M8 rework: get_object_allocations' do
     end
     keeper.clear
 
-    expect(res).to include('window_seconds' => 1, 'tracing_enabled' => false, 'top_sites' => nil, 'message' => nil)
+    expect(res).to include('window_seconds' => 1, 'tracing_enabled' => false, 'top_sites' => nil)
+    # since M8 step 3 (contract get_alloc_profile) the message says why sites are null
+    expect(res['message']).to include('trace_sites')
     expect(res['total_allocated_objects']).to be_a(Integer)
     expect(res['allocated_delta']).to be > 10_000
     expect(res['live_objects']).to be_a(Integer).and be_positive
