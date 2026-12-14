@@ -125,9 +125,9 @@ http://localhost:4567/agent     # Sinatra default port (Rails: 3000, rackup: 929
 
 ## Features
 
-- **Streaming AI responses** with real-time tool call badges (pending / success / error)
+- **Streaming AI responses** with real-time tool call badges (pending / success / error; collapses after two rows into `+N`), a 15-second SSE heartbeat, and server-side cancellation when the client disconnects (unexecuted tool calls are recorded as cancelled so history stays paired)
 - **Context compression** — automatically summarizes old conversation when token limit is approached
-- **Dark-themed chat UI** with full markdown rendering (tables, code blocks, lists)
+- **Dark-themed chat UI** with full markdown rendering (tables, code blocks with built-in JSON/SQL/shell/log syntax highlighting, lists), stop-generating control (Stop button and `Esc`, keeping partial replies), and a mobile layout (on-screen keyboard scroll, safe areas, 44×44 targets, horizontal-scrolling code blocks)
 - **Max tool rounds** (25) with forced final summary when limit is reached
 - **104 diagnostic tools** across **39 inspectors** (100 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
