@@ -63,7 +63,13 @@ module DebugAgent
     # Value-based patterns (applied to every string regardless of key name).
     PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/m.freeze
     PEM_PRIVATE_KEY_OPEN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/m.freeze
-    JWT_RE = /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/.freeze
+    # A JWT-like token: starts with eyJ, three or more base64url segments separated
+    # by dots (each at least 4 characters), not immediately next to a letter, digit
+    # or underscore on either side (hyphens and dots do not count). The second
+    # segment need not start with eyJ: the key, IV and ciphertext of an encrypted
+    # (JWE) token do not, and a payload that starts with a space encodes to eyI
+    # (shared vectors: docs/design/probes/m8/jwt-vectors.json, copy in spec/vectors).
+    JWT_RE = /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_])/.freeze
 
     SECRET_PREFIX_PATTERNS = [
       /(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{6,}/,
