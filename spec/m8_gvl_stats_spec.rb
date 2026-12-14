@@ -49,13 +49,22 @@ RSpec.describe 'M8 step 3: get_gvl_stats sampled GVL wait' do
     %w[ruby_version platform thread_count alive_threads sleeping_threads gc_stat process_cpu_time_ns
        thread_cpu_time_ns monotonic_ns threads_with_pending_interrupts pending_interrupt_threads
        total_backtrace_depth avg_backtrace_depth].each { |k| expect(res).to have_key(k) }
-    # the sampler leaves nothing behind: it runs on the tool's own worker thread
-    # (the registry's reusable pool keeps that worker, so its count is not a
-    # signal), the slot is free and no GVL sampler thread exists (the flight
-    # recorder's own "debug-agent-metric-sampler" thread is not this tool's)
+    # The sampling is over when the call returns: it runs on the tool's own
+    # worker thread (the registry's reusable pool keeps that worker), so the
+    # exact check is that no thread is inside the sampling method any more and
+    # the sampler slot is free. No name pattern: the agent's own
+    # debug-agent-metric-sampler thread belongs to the flight recorder.
     expect(DebugAgent.gvl_sampler_running?).to be(false)
     expect(DebugAgent::SamplerSlot.holder).to be_nil
-    expect(Thread.list.map { |t| t.name.to_s }).not_to include(a_string_matching(/gvl/i))
+    inside_sampler = Thread.list.select do |t|
+      bt = begin
+        t.backtrace || []
+      rescue StandardError
+        []
+      end
+      bt.any? { |line| line.include?('DebugAgent.sample_gvl_wait') }
+    end
+    expect(inside_sampler).to eq([])
   end
 
   it 'reports a high ratio with threads fighting for the GVL and about zero with sleeping threads' do
