@@ -189,3 +189,55 @@ RSpec.describe 'M8 contract keys: get_active_sessions' do
     expect(schema['required']).to eq([])
   end
 end
+
+RSpec.describe 'M8 contract keys: get_cors_config' do
+  include M8ContractHelpers
+
+  after { DebugAgent.app = nil }
+
+  it 'answers every common key with no host CORS configuration, describing the agent policy' do
+    DebugAgent.app = nil
+
+    with_env({}) do
+      res = execute_json('get_cors_config')
+      expect(res).to include('detected' => false, 'source' => 'debug-agent', 'origins' => ['*'], 'allow_all_origins' => true,
+                             'methods' => %w[GET POST OPTIONS], 'expose_headers' => [], 'allow_credentials' => false,
+                             'max_age' => nil, 'cors_enabled' => false, 'rules' => [])
+      expect(res['headers']).to include('Authorization', 'Content-Type', 'X-API-Key')
+      expect(res['message']).to include('DEBUG_AGENT_CORS_ORIGIN')
+    end
+  end
+
+  it 'reports the agent policy as closed when an API key is set with the wildcard origin' do
+    DebugAgent.app = nil
+
+    with_env('DEBUG_AGENT_API_KEY' => 'secret') do
+      res = execute_json('get_cors_config')
+      expect(res['origins']).to eq([])
+      expect(res['allow_all_origins']).to be false
+      expect(res['message']).to match(/same-origin|wildcard/i)
+    end
+  end
+
+  it 'reads origins, methods, headers, expose_headers, credentials and max_age from a Rack::Cors rule' do
+    cors_opts = { origins: 'https://example.com', methods: %i[get post], headers: :any,
+                  expose_headers: ['X-Request-Id'], credentials: true, max_age: 3600 }
+    cors_class = Class.new do
+      def self.name
+        'Rack::Cors'
+      end
+    end
+    fake_app = Object.new
+    fake_app.define_singleton_method(:middleware) { [[cors_class, cors_opts]] }
+    DebugAgent.app = fake_app
+
+    res = execute_json('get_cors_config')
+
+    expect(res).to include('detected' => true, 'source' => 'Rack::Cors', 'origins' => ['https://example.com'],
+                           'allow_all_origins' => false, 'methods' => %w[GET POST], 'headers' => ['*'],
+                           'expose_headers' => ['X-Request-Id'], 'allow_credentials' => true, 'max_age' => 3600,
+                           'cors_enabled' => true, 'message' => nil)
+    expect(res['rules']).to include(a_hash_including('middleware' => 'Rack::Cors'))
+    expect { JSON.generate(res) }.not_to raise_error
+  end
+end

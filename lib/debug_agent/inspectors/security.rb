@@ -147,9 +147,13 @@ module DebugAgent
   end
 
   register_tool('get_cors_config',
-                'Show CORS settings (Rack::Cors config: allowed origins, methods, headers)') do
-    # Try to find Rack::Cors middleware in the app middleware stack
+                'Show CORS settings: the host\'s Rack::Cors rules (origins, methods, headers, ' \
+                'expose_headers, credentials, max_age) or, when the host has none, the debug agent\'s own policy') do
+    # Find Rack::Cors middleware in the app middleware stack. The report keeps
+    # {middleware, args}; the class and arguments are kept apart for reading the
+    # rule fields, so no host object ends up in the result.
     cors_rules = []
+    entries = []
 
     if app && app.respond_to?(:middleware)
       app.middleware.each do |middleware_entry|
@@ -163,9 +167,12 @@ module DebugAgent
           middleware_class = middleware_entry
           args = []
         end
-        next unless middleware_class.to_s.include?('Cors')
+        cors_name = middleware_class.respond_to?(:name) ? middleware_class.name.to_s : middleware_class.to_s
+        cors_name = middleware_class.to_s if cors_name.empty?
+        next unless cors_name.include?('Cors')
 
-        cors_rules << { middleware: middleware_class.to_s, args: args.inspect }
+        cors_rules << { middleware: cors_name, args: args.inspect }
+        entries << [middleware_class, args.reject { |a| a.is_a?(Proc) }]
       end
     end
 
@@ -180,16 +187,143 @@ module DebugAgent
     end
 
     if cors_rules.empty?
-      next {
-        message: 'No CORS configuration detected. Install rack-cors and configure Rack::Cors middleware, ' \
-                 'or the inspector could not find CORS rules in the middleware stack.',
-        cors_enabled: false
-      }
+      policy = agent_cors_policy
+      next policy.merge(
+        detected: false,
+        source: 'debug-agent',
+        message: policy[:message] || 'No CORS configuration detected in the host (no Rack::Cors middleware found). ' \
+                 'The fields describe the debug agent\'s own policy (DEBUG_AGENT_CORS_ORIGIN).',
+        cors_enabled: false,
+        rules: []
+      )
     end
 
-    { cors_enabled: true, rules: cors_rules }
+    fields = cors_fields(entries)
+    if fields
+      source = 'Rack::Cors'
+      message = nil
+    else
+      fields = agent_cors_policy
+      source = 'debug-agent'
+      message = 'Rack::Cors middleware is configured but its rules could not be read (they may be set in a ' \
+                 'configure block). The fields describe the debug agent\'s own policy.'
+    end
+
+    {
+      detected: fields[:origins].any? || source == 'Rack::Cors',
+      source: source,
+      origins: fields[:origins],
+      allow_all_origins: fields[:allow_all_origins],
+      methods: fields[:methods],
+      headers: fields[:headers],
+      expose_headers: fields[:expose_headers],
+      allow_credentials: fields[:allow_credentials],
+      max_age: fields[:max_age],
+      message: message,
+      cors_enabled: true,
+      rules: cors_rules
+    }
   rescue => e
     { error: e.message }
+  end
+
+  # The debug agent's own CORS policy (M8 get_cors_config): the wildcard unless an
+  # API key is set, then same-origin only (no Access-Control-Allow-Origin).
+  def self.agent_cors_policy
+    config = Config.from_env
+    origin = config.cors_origin.to_s
+    origin = '*' if origin.empty?
+    closed = origin == '*' && !config.api_key.to_s.empty?
+
+    {
+      origins: closed ? [] : [origin],
+      allow_all_origins: origin == '*' && !closed,
+      methods: MiddlewareCore::CORS_METHODS.split(',').map(&:strip),
+      headers: MiddlewareCore::CORS_ALLOW_HEADERS.split(',').map(&:strip),
+      expose_headers: [],
+      allow_credentials: false,
+      max_age: nil,
+      message: closed ? 'DEBUG_AGENT_API_KEY is set with the wildcard origin: the agent answers same-origin only ' \
+                        '(no CORS headers); set DEBUG_AGENT_CORS_ORIGIN to allow other origins.' : nil
+    }
+  end
+
+  # Reads the contract's CORS fields from the Rack::Cors entries the middleware
+  # scan found: Hash arguments (the options, or a Hash held under a key such as
+  # :allow), else the rule list of a fresh instance of the class (Rack::Cors keeps
+  # its rules on the instance). nil when no field could be read.
+  def self.cors_fields(entries)
+    hashes = []
+    entries.each do |_klass, args|
+      Array(args).each do |arg|
+        next unless arg.is_a?(Hash)
+
+        hashes << arg
+        hashes.concat(arg.values.grep(Hash))
+      end
+    end
+
+    if hashes.empty?
+      rules = entries.filter_map do |klass, args|
+        next unless klass.respond_to?(:new)
+
+        begin
+          klass.new(->(_env) { [200, {}, []] }, *Array(args))
+        rescue StandardError
+          nil
+        end
+      end.flat_map { |inst| Array(inst.respond_to?(:rules) ? inst.rules : inst.instance_variable_get(:@rules)) }
+      rules.each do |rule|
+        next unless rule.respond_to?(:origins) || rule.is_a?(Hash)
+
+        hashes << rule
+      end
+    end
+    return nil if hashes.empty?
+
+    merged = { origins: [], methods: [], headers: [], expose_headers: [], credentials: [], max_age: [] }
+    hashes.each do |h|
+      %i[origins methods headers expose_headers].each do |key|
+        value = cors_value(h, key)
+        merged[key].concat(cors_list(value)) unless value.nil?
+      end
+      cred = cors_value(h, :credentials)
+      cred = cors_value(h, :allow_credentials) if cred.nil?
+      merged[:credentials] << cred unless cred.nil?
+      age = cors_value(h, :max_age)
+      merged[:max_age] << age unless age.nil?
+    end
+    return nil if merged.values.all?(&:empty?)
+
+    methods = merged[:methods].map { |m| m.to_s.upcase }.uniq
+    methods = %w[GET POST OPTIONS] if methods.empty?
+    {
+      origins: merged[:origins].map(&:to_s).uniq,
+      allow_all_origins: merged[:origins].map(&:to_s).include?('*'),
+      methods: methods,
+      headers: merged[:headers].map { |h| %w[any *].include?(h.to_s) ? '*' : h.to_s }.uniq,
+      expose_headers: merged[:expose_headers].map(&:to_s).uniq,
+      allow_credentials: merged[:credentials].any? && merged[:credentials].all? { |c| c == true },
+      max_age: merged[:max_age].map(&:to_i).max
+    }
+  end
+
+  def self.cors_value(hash, key)
+    return hash[key] if hash.is_a?(Hash) && hash.key?(key)
+    return hash[key.to_s] if hash.is_a?(Hash) && hash.key?(key.to_s)
+    return nil unless hash.respond_to?(key)
+
+    hash.public_send(key)
+  rescue StandardError
+    nil
+  end
+
+  def self.cors_list(value)
+    case value
+    when Array then value
+    when String then value.split(/[,\s]+/).reject(&:empty?)
+    else [value]
+    end
   end
 
   # --- Helpers ---
