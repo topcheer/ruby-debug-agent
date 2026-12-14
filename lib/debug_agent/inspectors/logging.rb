@@ -6,7 +6,11 @@ module DebugAgent
   # Ring buffer of recent log entries and a registry of named loggers.
   #
   #   DebugAgent.register_logger(:app, Rails.logger)
-  MAX_LOGS = 100
+  MAX_LOGS = 1000
+  MAX_LOG_MESSAGE_CHARS = 2000
+  LOG_LEVELS = %w[debug info warn error fatal].freeze
+  LOG_LEVEL_INDEX = { 'DEBUG' => 0, 'INFO' => 1, 'WARN' => 2, 'ERROR' => 3, 'FATAL' => 4, 'ANY' => 5, 'UNKNOWN' => 5 }.freeze
+  LOG_CAPTURE = 'Logger#add / <<'.freeze
 
   @log_buffer = []
   @log_buffer_lock = Mutex.new
@@ -20,15 +24,36 @@ module DebugAgent
     end
 
     # Invoked by the wrapped Logger#add to push an entry into the ring buffer.
-    def capture_log(severity, args)
+    # +logger+ is the logger that wrote the entry (its registered name and
+    # progname are recorded); +at+ is the entry time (tests pass an old one).
+    def capture_log(severity, args, logger: nil, at: Time.now)
       args = args.is_a?(Array) ? args : [args]
       # Logger passes (message, progname); pick the meaningful value.
       msg = args.compact.first
-      raw_msg = msg.respond_to?(:to_str) ? msg.to_s : msg.inspect
+      exception = nil
+      if msg.is_a?(Exception)
+        exception = "#{msg.class}: #{msg.message}"
+        raw_msg = exception
+      else
+        raw_msg = msg.respond_to?(:to_str) ? msg.to_s : msg.inspect
+      end
+      truncated = raw_msg.length > MAX_LOG_MESSAGE_CHARS
+      raw_msg = Sanitizer.sanitize_string(truncated ? raw_msg[0, MAX_LOG_MESSAGE_CHARS] : raw_msg)
+      raw_msg += '\u2026' if truncated && !raw_msg.end_with?('\u2026')
+      label = severity_label(severity)
+      registered = logger && loggers.find { |_, l| l.equal?(logger) }&.first
+      progname = (logger.respond_to?(:progname) ? logger.progname : nil) if logger
+      progname = args[1] if progname.nil? && args[1].respond_to?(:to_str)
       entry = {
-        timestamp: Time.now.iso8601,
-        severity: severity_label(severity),
-        message: Sanitizer.sanitize_string(raw_msg)
+        timestamp: at.utc.iso8601,
+        severity: label,
+        level: label.downcase,
+        logger_name: registered,
+        progname: progname&.to_s,
+        source: registered || (progname&.to_s if progname && !progname.to_s.empty?),
+        message: raw_msg,
+        exception: exception && Sanitizer.sanitize_string(exception),
+        truncated: truncated
       }
       @log_buffer_lock.synchronize do
         @log_buffer << entry
@@ -50,16 +75,16 @@ module DebugAgent
           if block
             msg = args[0]
             msg = block.call if msg.nil?
-            DebugAgent.capture_log(severity, [msg]) rescue nil
+            DebugAgent.capture_log(severity, [msg], logger: self) rescue nil
             _original_add(severity, msg, *args[1..-1])
           else
-            DebugAgent.capture_log(severity, args) rescue nil
+            DebugAgent.capture_log(severity, args, logger: self) rescue nil
             _original_add(severity, *args)
           end
         end
 
         def <<(msg)
-          DebugAgent.capture_log(nil, [msg]) rescue nil
+          DebugAgent.capture_log(nil, [msg], logger: self) rescue nil
           _original_lshift(msg)
         end
       end
@@ -86,16 +111,52 @@ module DebugAgent
   }.freeze
 
   register_tool('get_log_buffer',
-                'Return recent log entries captured from the built-in ring buffer ' \
-                '(Logger#add and << are auto-wrapped)') do |limit: 50|
-    limit = limit.to_i
-    limit = 50 if limit <= 0
+                'Return recent log entries captured from the built-in ring buffer (last 1000 entries, ' \
+                'Logger#add and << are auto-wrapped), newest first, filtered by level, source, text and age',
+                limit: { type: 'integer', description: 'Max number of entries to return (1 to 200, default 50)', required: false },
+                level: { type: 'string', description: 'The lowest level to return: debug, info, warn, error, fatal', required: false },
+                source: { type: 'string', description: 'Only this logger (its registered name or progname)', required: false },
+                contains: { type: 'string', description: 'Only entries whose message holds this text (case-insensitive)', required: false },
+                since_seconds: { type: 'integer', description: 'Only entries newer than this many seconds', required: false }) do |limit: 50, level: nil, source: nil, contains: nil, since_seconds: nil|
     entries = @log_buffer_lock.synchronize { @log_buffer.dup }
+    total = entries.size
+
+    filters = {
+      level: level.nil? || level.to_s.empty? ? nil : level.to_s.downcase,
+      source: source.nil? || source.to_s.empty? ? nil : source.to_s,
+      contains: contains.nil? || contains.to_s.empty? ? nil : contains.to_s,
+      since_seconds: since_seconds.nil? || since_seconds.to_s.empty? ? nil : since_seconds.to_i,
+      limit: ToolTimeout.clamp_int(limit, 1, 200, 50)
+    }
+
+    min_level = filters[:level] ? LOG_LEVEL_INDEX[filters[:level].upcase] : nil
+    filters[:level] = nil if filters[:level] && min_level.nil?
+    since_at = filters[:since_seconds] ? Time.now - filters[:since_seconds] : nil
+
+    selected = entries.select do |e|
+      next false if min_level && (LOG_LEVEL_INDEX[e[:severity]] || 5) < min_level
+      next false if filters[:source] && e[:source] != filters[:source] && e[:logger_name] != filters[:source] && e[:progname] != filters[:source]
+      next false if filters[:contains] && !e[:message].to_s.downcase.include?(filters[:contains].downcase)
+      next false if since_at && (Time.iso8601(e[:timestamp]) rescue nil).to_i < since_at.to_i
+
+      true
+    end
+
+    returned = selected.last(filters[:limit]).reverse.map do |e|
+      e.reject { |k, _| k == :truncated }.merge(truncated: e[:truncated] || nil)
+    end
+
     {
-      total_captured: entries.size,
+      total: total,
+      returned: returned.size,
+      entries: returned,
+      filters: filters,
+      # The keys the tool always answered (K4).
+      total_captured: total,
       capacity: MAX_LOGS,
       capture_active: defined?(::Logger) && ::Logger.method_defined?(:_original_add),
-      entries: entries.last(limit).reverse
+      capture: LOG_CAPTURE,
+      registered_logger_count: loggers.size
     }
   rescue => e
     { error: e.message }
