@@ -440,8 +440,11 @@ module DebugAgent
     end
 
     def parse_backtrace_line(line)
-      # Ruby 3.4: "/path/to/file.rb:42:in 'method_name'"; older: ":in `method_name'"
-      if line =~ /^(.+):(\d+):in ([`'])([^`']+)\3$/
+      # Ruby 3.4+: "/path/to/file.rb:42:in 'method_name'". Ruby 3.0 to 3.3:
+      # "/path/to/file.rb:42:in `method_name'" (a backtick opens, a single quote
+      # closes; seen in the ruby:3.0 to ruby:3.3 images). One backtrace can hold
+      # both shapes, so each frame is matched on its own.
+      if line =~ /^(.+):(\d+):in ([`'])(.+)'$/
         { file: $1, line: $2.to_i, method: $4 }
       else
         { file: 'unknown', line: 0, method: 'unknown' }

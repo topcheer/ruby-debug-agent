@@ -149,11 +149,16 @@ RSpec.describe 'M8 rework: CPU profile family' do
     expect(execute('get_top_functions')['count']).to eq(2)
   end
 
-  it 'names the frames the thread sampler sees (Ruby 3.4 single-quote format included)' do
+  it 'names the frames the thread sampler sees on every CI Ruby (3.0 to 3.4)' do
     hide_const('StackProf') if defined?(StackProf)
 
+    # Ruby 3.4+: both quotes are single quotes. Ruby 3.0 to 3.3: a backtick opens
+    # and a single quote closes (seen in the ruby:3.1 and ruby:3.3 images). One
+    # backtrace can hold both shapes (internal frames and Ruby 3.4 frames).
     expect(DebugAgent.parse_backtrace_line("/app/work.rb:42:in 'Object#work'")).to eq(file: '/app/work.rb', line: 42, method: 'Object#work')
-    expect(DebugAgent.parse_backtrace_line('/app/work.rb:42:in `Object#work`')).to eq(file: '/app/work.rb', line: 42, method: 'Object#work')
+    expect(DebugAgent.parse_backtrace_line("/app/work.rb:3:in `block (2 levels) in <main>'")).to eq(file: '/app/work.rb', line: 3, method: 'block (2 levels) in <main>')
+    expect(DebugAgent.parse_backtrace_line("<internal:kernel>:187:in `loop'")).to eq(file: '<internal:kernel>', line: 187, method: 'loop')
+    expect(DebugAgent.parse_backtrace_line("/app/work.rb:40:in `block in <main>'")).to eq(file: '/app/work.rb', line: 40, method: 'block in <main>')
     expect(DebugAgent.parse_backtrace_line('garbage')).to eq(file: 'unknown', line: 0, method: 'unknown')
 
     execute('start_cpu_profile', duration_seconds: 30)
@@ -162,6 +167,29 @@ RSpec.describe 'M8 rework: CPU profile family' do
     names = res['top_functions'].map { |f| f['function'] }
     expect(names).not_to include('unknown')
     expect(names.join(' ')).to match(/burn|block|example/i)
+  end
+
+  it 'names the frames of the thread sampler on a fixed mixed-quote backtrace, whatever Ruby runs the suite' do
+    victim = Thread.new { sleep 30 }
+    allow(victim).to receive(:backtrace).and_return([
+      "/app/work.rb:3:in `block (2 levels) in <main>'",
+      "<internal:kernel>:187:in `loop'",
+      "/app/work.rb:40:in `block in <main>'",
+      "/app/other.rb:9:in 'Object#work'"
+    ])
+    begin
+      sampler = DebugAgent::ThreadSampler.new(0.01)
+      sampler.run(Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.05) { false }
+      functions = sampler.profile[:functions]
+      names = functions.map { |f| f[:function] }
+      expect(names).to include('block (2 levels) in <main>', 'loop', 'Object#work')
+      expect(names).not_to include('unknown')
+      expect(functions.map { |f| f[:file] }).to include('/app/work.rb', '<internal:kernel>', '/app/other.rb')
+      expect(functions.find { |f| f[:function] == 'loop' }).to include(file: '<internal:kernel>', line: 187)
+    ensure
+      victim.kill
+      victim.join
+    end
   end
 
   it 'clamps duration_seconds to 1..120 and declares the parameters' do
