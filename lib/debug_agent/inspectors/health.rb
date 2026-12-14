@@ -67,18 +67,37 @@ module DebugAgent
     { error: e.message }
   end
 
-  register_tool('get_health_detail',
-                'Deep dive into a specific health check component for detailed diagnostics',
-                component_name: { type: 'string', description: 'Name of the health check component to inspect', required: true }) do |component_name:|
-    if health_checks.empty?
-      next { error: 'No health checks registered.' }
-    end
+  HEALTH_STATUSES = %w[UP DOWN DEGRADED].freeze
 
+  register_tool('get_health_detail',
+                'Deep dive into a specific health check component: runs it up to three times and ' \
+                'describes the latest run (status UP/DOWN/DEGRADED, latency, details)',
+                component_name: { type: 'string', description: 'Name of the health check component to inspect', required: true }) do |component_name:|
     key = component_name.to_s
     block = health_checks[key]
-    next { error: "No health check registered for '#{component_name}'. Available: #{health_checks.keys.join(', ')}" } unless block
 
-    # Run the check multiple times to measure latency
+    unless block
+      next {
+        name: key,
+        status: nil,
+        latency_ms: nil,
+        details: nil,
+        available: health_checks.keys.sort,
+        error: if health_checks.empty?
+                 'No health checks registered. Call DebugAgent.register_health_check(:name) { ... }.'
+               else
+                 "No health check registered for '#{key}'. Available: #{health_checks.keys.sort.join(', ')}"
+               end,
+        timestamp: nil,
+        component: key,
+        registered_checks: health_checks.keys.sort,
+        latest: nil,
+        samples: 0,
+        latency_ms_summary: nil
+      }
+    end
+
+    # Run the check up to three times to measure latency; a run that raises ends the series.
     samples = []
     3.times do
       start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -87,26 +106,53 @@ module DebugAgent
           block.call
         end
         elapsed = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000.0).round(2)
-        status = result.is_a?(Hash) ? (result[:status] || result['status'] || 'UP').to_s.upcase : 'UP'
-        samples << { status: status, latency_ms: elapsed, detail: result }
+        raw_status = result.is_a?(Hash) ? (result[:status] || result['status'] || 'UP').to_s : 'UP'
+        samples << { status: raw_status.upcase, latency_ms: elapsed, detail: result, ran_at: Time.now.utc.iso8601 }
       rescue => e
         elapsed = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000.0).round(2)
-        samples << { status: 'DOWN', latency_ms: elapsed, error: e.message }
+        samples << { status: 'DOWN', latency_ms: elapsed, error: e.message, ran_at: Time.now.utc.iso8601 }
         break
       end
     end
 
     latencies = samples.map { |s| s[:latency_ms] }
+    latest = samples.last
+    detail = latest[:detail]
+    details = if latest[:error]
+                latest[:error]
+              elsif detail.is_a?(Hash)
+                detail.reject { |k, _| k.to_s == 'status' }
+              else
+                detail
+              end
+    status_text = latest[:status]
+    normalized = HEALTH_STATUSES.include?(status_text) ? status_text : nil
 
     {
+      name: key,
+      status: normalized,
+      latency_ms: latest[:latency_ms],
+      details: details,
+      available: nil,
+      error: nil,
+      timestamp: latest[:ran_at],
       component: key,
-      registered_checks: health_checks.keys,
-      latest: samples.last,
+      registered_checks: health_checks.keys.sort,
+      latest: latest,
       samples: samples.size,
-      latency_ms: {
+      # The latency figures over every run (the tool's earlier latency_ms object).
+      latency_ms_summary: {
         min: latencies.min,
         avg: (latencies.sum / latencies.size.to_f).round(2),
         max: latencies.max
+      },
+      ruby: {
+        latency_ms: {
+          min: latencies.min,
+          avg: (latencies.sum / latencies.size.to_f).round(2),
+          max: latencies.max
+        },
+        status_text: status_text
       }
     }
   rescue => e

@@ -364,3 +364,50 @@ RSpec.describe 'M8 contract keys: get_job_history' do
     expect(schema['required']).to eq([])
   end
 end
+
+RSpec.describe 'M8 contract keys: get_health_detail' do
+  include M8ContractHelpers
+
+  after { DebugAgent.health_checks.clear }
+
+  it 'answers every common key for an unknown component with nothing registered (sample_args, K10)' do
+    res = execute_json('get_health_detail', component_name: 'm8-no-such-check')
+
+    expect(res).to include('name' => 'm8-no-such-check', 'status' => nil, 'latency_ms' => nil, 'details' => nil,
+                           'available' => [], 'timestamp' => nil, 'component' => 'm8-no-such-check', 'samples' => 0)
+    expect(res['error']).to include('DebugAgent.register_health_check')
+    expect(res).not_to have_key('ruby')
+  end
+
+  it 'describes the latest of up to three runs of a registered check' do
+    DebugAgent.register_health_check(:database) { { status: 'up', latency_ms: 3, pool: 5 } }
+    DebugAgent.register_health_check(:cache) { { status: 'healthy' } }
+
+    res = execute_json('get_health_detail', component_name: 'database')
+
+    expect(res).to include('name' => 'database', 'status' => 'UP', 'available' => nil, 'error' => nil, 'component' => 'database', 'samples' => 3)
+    expect(res['latency_ms']).to be_a(Float)
+    expect(res['details']).to include('pool' => 5)
+    expect(res['timestamp']).to match(/\A\d{4}-\d{2}-\d{2}T.*Z\z/)
+    expect(res['latest']).to include('status' => 'UP')
+    expect(res['ruby']['latency_ms']).to include('min', 'avg', 'max')
+
+    text = execute_json('get_health_detail', component_name: 'cache')
+    expect(text).to include('status' => nil)
+    expect(text['ruby']['status_text']).to eq('HEALTHY')
+
+    missing = execute_json('get_health_detail', component_name: 'nope')
+    expect(missing['available']).to eq(%w[cache database])
+    expect(missing['error']).to include('nope')
+  end
+
+  it 'reports a check that raises as DOWN with the message in details' do
+    DebugAgent.register_health_check(:broken) { raise 'connection refused' }
+
+    res = execute_json('get_health_detail', component_name: 'broken')
+
+    expect(res).to include('status' => 'DOWN', 'error' => nil)
+    expect(res['details']).to eq('connection refused')
+    expect(res['samples']).to eq(1)
+  end
+end
