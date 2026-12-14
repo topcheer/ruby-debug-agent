@@ -54,6 +54,7 @@ require_relative 'debug_agent/inspectors/snapshot'
 require_relative 'debug_agent/inspectors/service_registry'
 require_relative 'debug_agent/inspectors/resource_limits'
 require_relative 'debug_agent/inspectors/metric_history'
+require_relative 'debug_agent/inspectors/yjit'
 
 module DebugAgent
   class Error < StandardError; end

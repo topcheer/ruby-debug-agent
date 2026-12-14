@@ -129,7 +129,7 @@ http://localhost:4567/agent     # Sinatra default port (Rails: 3000, rackup: 929
 - **Context compression** — automatically summarizes old conversation when token limit is approached
 - **Dark-themed chat UI** with full markdown rendering (tables, code blocks with built-in JSON/SQL/shell/log syntax highlighting, lists), stop-generating control (Stop button and `Esc`, keeping partial replies), and a mobile layout (on-screen keyboard scroll, safe areas, 44×44 targets, horizontal-scrolling code blocks)
 - **Max tool rounds** (25) with forced final summary when limit is reached
-- **104 diagnostic tools** across **39 inspectors** (100 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
+- **105 diagnostic tools** across **40 inspectors** (101 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
 ## Inspectors & Tools (104)
@@ -357,6 +357,7 @@ without an engine.
 | `get_lock_contention` | Mutex contention stats (wait time, hold time, acquisition count) |
 | `detect_deadlock` | Deadlock detection from the real wait graph of registered mutexes (`DebugAgent.register_mutex`): thread -> lock -> holder cycles, hold-and-wait risk, every waiting thread with its lock, owner and wait time; a backtrace scan stays as a hint |
 | `get_gvl_stats` | Global VM Lock (GVL) stats for Ruby 3.2+: GVL wait time, thread switch count, GC profiler data, and VM statistics |
+| `get_yjit_stats` | YJIT statistics: whether YJIT is enabled in this process and, when it is, every figure of `RubyVM::YJIT.runtime_stats` (code size, allocations, invalidations, ...); with YJIT off it says how to start with `--yjit` |
 
 ### Database Migration Inspector
 | Tool | Description |
