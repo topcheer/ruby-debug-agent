@@ -139,3 +139,53 @@ RSpec.describe 'M8 contract keys: get_pool_wait_stats' do
     expect(schema['required']).to eq([])
   end
 end
+
+RSpec.describe 'M8 contract keys: get_active_sessions' do
+  include M8ContractHelpers
+
+  after { DebugAgent.session_stores.clear }
+
+  it 'answers every common key with nothing registered (K2, K10)' do
+    res = execute_json('get_active_sessions')
+
+    expect(res).to include('total_sessions' => 0, 'stores' => [], 'session_stores' => [])
+    expect(res['message']).to include('DebugAgent.register_session_store')
+    expect(JSON.generate(res)).to include('"message"')
+  end
+
+  it 'lists every store with active_count and sessions, hashed session ids and RFC 3339 times' do
+    created = Time.utc(2026, 12, 14, 12, 0, 0)
+    record_class = Struct.new(:session_id, :data, :created_at, :updated_at)
+    store = [record_class.new('RAW-SESSION-ID-123', { 'user_id' => 42 }, created, created)]
+    DebugAgent.register_session_store(:ar, store)
+
+    res = execute_json('get_active_sessions')
+    entry = res['stores'].find { |s| s['name'] == 'ar' }
+
+    expect(res['total_sessions']).to eq(1)
+    expect(entry).to include('active_count' => 1, 'error' => nil)
+    expect(entry['sessions']).to eq([
+      { 'session_id' => 'sha256:' + Digest::SHA256.hexdigest('RAW-SESSION-ID-123')[0, 8],
+        'user' => 42, 'created_at' => '2026-12-14T12:00:00Z', 'expires_at' => nil }
+    ])
+    expect(JSON.generate(res)).not_to include('RAW-SESSION-ID-123')
+    expect(res['message']).to be_nil
+    # the platform key stays (K4)
+    expect(res['session_stores'].first).to include('name' => 'ar', 'session_count' => 1)
+  end
+
+  it 'takes store_name as a parameter next to the existing name' do
+    DebugAgent.register_session_store(:one, Object.new)
+    DebugAgent.register_session_store(:two, Object.new)
+
+    expect(execute_json('get_active_sessions', store_name: 'two')['stores'].map { |s| s['name'] }).to eq(['two'])
+    expect(execute_json('get_active_sessions', name: 'one')['stores'].map { |s| s['name'] }).to eq(['one'])
+    missing = execute_json('get_active_sessions', store_name: 'nope')
+    expect(missing['stores']).to eq([])
+    expect(missing['message']).to include('nope')
+
+    schema = DebugAgent.registry.all_schemas.find { |s| s['function']['name'] == 'get_active_sessions' }['function']['parameters']
+    expect(schema['properties'].keys).to eq(%w[name store_name])
+    expect(schema['required']).to eq([])
+  end
+end

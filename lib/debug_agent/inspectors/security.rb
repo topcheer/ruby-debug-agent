@@ -88,24 +88,60 @@ module DebugAgent
   register_tool('get_active_sessions',
                 'List active sessions from registered session stores ' \
                 '(Rack::Session, ActiveRecord::Session). ' \
-                'Shows session ID, user, creation, and expiry') do |name: nil|
+                'Shows session ID (hashed), user, creation, and expiry',
+                name: { type: 'string', description: 'Only this registered store (kept for callers that used it)', required: false },
+                store_name: { type: 'string', description: 'Only this registered store (omitted: every registered store)', required: false }) do |name: nil, store_name: nil|
+    selected = store_name || name
     if session_stores.empty?
-      next { error: 'No session stores registered. Call DebugAgent.register_session_store(:name, store).' }
+      next {
+        total_sessions: 0,
+        stores: [],
+        session_stores: [],
+        message: 'No session stores registered. Call DebugAgent.register_session_store(:name, store).'
+      }
     end
 
-    targets = name ? { name.to_s => session_stores[name.to_s] } : session_stores
+    targets = selected ? { selected.to_s => session_stores[selected.to_s] } : session_stores
     targets = targets.reject { |_, s| s.nil? }
-    next { error: "No session store registered under '#{name}'" } if targets.empty?
+    if targets.empty?
+      next {
+        total_sessions: 0,
+        stores: [],
+        session_stores: [],
+        message: "No session store registered under '#{selected}'. Registered: #{session_stores.keys.join(', ')}"
+      }
+    end
 
-    results = targets.map do |store_name, store|
+    results = targets.map do |store_name_, store|
       begin
-        introspect_session_store(store_name, store)
+        introspect_session_store(store_name_, store)
       rescue => e
-        { name: store_name, error: e.message }
+        { name: store_name_, error: e.message }
       end
     end
 
-    { session_stores: results }
+    # The contract's view of each store (M8): active_count and sessions, next to
+    # the introspection detail the tool always returned under session_stores.
+    stores = results.map do |info|
+      sessions = if info[:sessions]
+                   info[:sessions]
+                 elsif info[:session_id]
+                   [{ session_id: info[:session_id] }]
+                 end
+      {
+        name: info[:name],
+        active_count: info[:session_count].is_a?(Integer) ? info[:session_count] : nil,
+        sessions: sessions,
+        error: info[:error]
+      }.merge(info.reject { |k, _| %i[name session_count sessions error].include?(k) })
+    end
+
+    {
+      total_sessions: stores.sum { |s| s[:active_count] || 0 },
+      stores: stores,
+      session_stores: results,
+      message: nil
+    }
   rescue => e
     { error: e.message }
   end
@@ -173,28 +209,18 @@ module DebugAgent
       end
     end
 
-    # ActiveRecord::SessionStore
+    # ActiveRecord::SessionStore, an AR scope, or a plain list of session records
     if store.respond_to?(:all)
       begin
         sessions = ToolTimeout.run_io(5.0, label: "session store '#{store_name}'") { store.all.to_a }
         info[:session_count] = sessions.size
-        info[:sessions] = sessions.first(20).map do |sess|
-          sess_data = begin
-            sess.respond_to?(:data) ? sess.data.keys.map { |k| Sanitizer.sanitize_string(k.to_s) } : []
-          rescue
-            []
-          end
-          raw_sid = sess.respond_to?(:session_id) ? sess.session_id : sess.id
-          {
-            session_id: Sanitizer.hash_session_id(raw_sid),
-            data: sess_data,
-            created_at: sess.respond_to?(:created_at) ? sess.created_at : nil,
-            updated_at: sess.respond_to?(:updated_at) ? sess.updated_at : nil
-          }
-        end
+        info[:sessions] = sessions.first(20).map { |sess| session_entry(sess) }
       rescue
         info[:session_count] = 'unable to read'
       end
+    elsif store.is_a?(Array)
+      info[:session_count] = store.size
+      info[:sessions] = store.first(20).map { |sess| session_entry(sess) }
     end
 
     # Generic session store with session_id method
@@ -207,5 +233,40 @@ module DebugAgent
     end
 
     info
+  end
+
+  # One session record in the contract's shape (M8 get_active_sessions): the raw
+  # session identifier is never returned, only its 8-character SHA-256 prefix.
+  def self.session_entry(sess)
+    hash = sess.is_a?(Hash) ? sess : nil
+    raw_sid = if sess.respond_to?(:session_id)
+                sess.session_id
+              elsif hash
+                hash['session_id'] || hash[:session_id]
+              elsif sess.respond_to?(:id)
+                sess.id
+              end
+    data = if sess.respond_to?(:data)
+             sess.data
+           elsif hash
+             hash
+           end
+    user = data.is_a?(Hash) ? (data['user_id'] || data[:user_id] || data['user'] || data[:user]) : nil
+    {
+      session_id: Sanitizer.hash_session_id(raw_sid),
+      user: Sanitizer.sanitize(user),
+      created_at: rfc3339(sess.respond_to?(:created_at) ? sess.created_at : nil),
+      expires_at: rfc3339(sess.respond_to?(:expires_at) ? sess.expires_at : nil)
+    }
+  end
+
+  def self.rfc3339(time)
+    return nil if time.nil?
+    return time.utc.iso8601 if time.respond_to?(:utc)
+    return time.iso8601 if time.respond_to?(:iso8601)
+
+    time.to_s
+   rescue StandardError
+    nil
   end
 end
