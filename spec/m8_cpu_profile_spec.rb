@@ -185,7 +185,10 @@ RSpec.describe 'M8 rework: CPU profile family' do
       expect(names).to include('block (2 levels) in <main>', 'loop', 'Object#work')
       expect(names).not_to include('unknown')
       expect(functions.map { |f| f[:file] }).to include('/app/work.rb', '<internal:kernel>', '/app/other.rb')
-      expect(functions.find { |f| f[:function] == 'loop' }).to include(file: '<internal:kernel>', line: 187)
+      # Other live threads add their own frames (on 3.1 to 3.3 a real "loop"
+      # frame too), so the stubbed one is looked for by file, line and name.
+      expect(functions).to include(a_hash_including(function: 'loop', file: '<internal:kernel>', line: 187))
+      expect(functions).to include(a_hash_including(function: 'Object#work', file: '/app/other.rb', line: 9))
     ensure
       victim.kill
       victim.join
