@@ -24,11 +24,19 @@ jobs:
           ruby-version: ${{ matrix.ruby-version }}
           bundler-cache: false
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
       - name: Install dependencies
         run: bundle install || gem install json sinatra rspec
 
       - name: Run tests
         run: bundle exec rspec
+
+      - name: Run page behavior tests
+        run: sh page-tests/run.sh
 
       - name: Syntax check
         run: |

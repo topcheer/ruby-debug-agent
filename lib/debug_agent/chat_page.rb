@@ -5,7 +5,7 @@ module DebugAgent
       <html lang="en">
       <head>
       <meta charset="UTF-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
       <title>Ruby Debug Agent</title>
       <style>
         :root {
@@ -69,7 +69,7 @@ module DebugAgent
         .message.user .message-avatar { background: var(--accent); color: #fff; }
         .message.agent .message-avatar { background: #6e40c9; color: #fff; }
         .message-content {
-          flex: 1; line-height: 1.65; font-size: 14px;
+          flex: 1; min-width: 0; line-height: 1.65; font-size: 14px;
           overflow-wrap: break-word; word-break: break-word;
         }
         .message.agent .message-content {
@@ -141,7 +141,8 @@ module DebugAgent
         .md pre .copy-btn:hover { background: var(--surface-hover); color: var(--text); }
         .md pre code {
           display: block; background: none; padding: 10px 14px;
-          font-size: 13px; line-height: 1.5; overflow-x: auto;
+          font-size: 13px; line-height: 1.5; white-space: pre;
+          overflow-x: auto; -webkit-overflow-scrolling: touch;
         }
         .md blockquote {
           margin: 8px 0; padding: 6px 14px; border-left: 3px solid var(--accent);
@@ -198,6 +199,8 @@ module DebugAgent
           transition: background 0.15s; white-space: nowrap;
         }
         .send-btn:hover:not(:disabled) { background: var(--accent-hover); }
+        .send-btn[data-state="generating"] { background: var(--red); }
+        .send-btn[data-state="generating"]:hover:not(:disabled) { background: #ff6b63; }
         .send-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
         ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -214,6 +217,22 @@ module DebugAgent
           max-width: var(--max-width); margin: 0 auto; padding: 8px 12px;
           background: rgba(210, 153, 34, 0.08); border: 1px solid var(--orange);
           border-radius: 6px; font-size: 12px; color: var(--orange); text-align: center;
+        }
+
+        @media (max-width: 640px) {
+          body { height: 100dvh; }
+          .header {
+            padding: 10px 14px;
+            padding-top: calc(10px + env(safe-area-inset-top));
+          }
+          .chat-container { padding: 12px; }
+          .message-avatar { display: none; }
+          .input-area {
+            padding: 12px;
+            padding-bottom: calc(12px + env(safe-area-inset-bottom));
+          }
+          #input { font-size: 16px; }
+          .send-btn { min-width: 44px; min-height: 44px; }
         }
       </style>
       </head>
@@ -240,13 +259,13 @@ module DebugAgent
         <div class="input-area">
           <div class="input-wrapper">
             <textarea class="input-field" id="input" placeholder="Describe the issue... (Shift+Enter for newline)" rows="1"></textarea>
-            <button class="send-btn" id="send">Send</button>
+            <button class="send-btn" id="send" data-state="idle">Send</button>
           </div>
         </div>
 
       <script>
       const sessionId = 'session-' + Math.random().toString(36).substring(2, 11);
-      const BASE_PATH = window.location.pathname;
+      const BASE_PATH = window.location.pathname.replace(/\/+$/, '');
 
       // When the agent is protected by an API key, open the UI as /agent?api_key=...
       // and every request below carries it as a Bearer header.
@@ -264,9 +283,33 @@ module DebugAgent
       const clearLink = document.getElementById('clear-link');
 
       let isStreaming = false;
+      let currentController = null;
       let currentAgentContent = null;
       let renderTimer = null;
       let toolBadgesContainer = null;
+
+      function setSendState(state) {
+        sendBtn.setAttribute('data-state', state);
+        if (state === 'generating') {
+          sendBtn.textContent = 'Stop';
+          sendBtn.disabled = false;
+          sendBtn.setAttribute('aria-label', 'Stop generating');
+        } else if (state === 'stopping') {
+          sendBtn.textContent = 'Stopping…';
+          sendBtn.disabled = true;
+          sendBtn.setAttribute('aria-label', 'Stop generating');
+        } else {
+          sendBtn.textContent = 'Send';
+          sendBtn.disabled = false;
+          sendBtn.removeAttribute('aria-label');
+        }
+      }
+
+      function stopGeneration() {
+        if (!isStreaming || !currentController || currentController.signal.aborted) return;
+        setSendState('stopping');
+        currentController.abort();
+      }
 
       input.addEventListener('input', () => {
         input.style.height = 'auto';
@@ -275,7 +318,19 @@ module DebugAgent
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
       });
-      sendBtn.addEventListener('click', sendMessage);
+      sendBtn.addEventListener('click', () => {
+        if (isStreaming) stopGeneration();
+        else sendMessage();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && isStreaming) {
+          e.preventDefault();
+          stopGeneration();
+        }
+      });
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', autoScroll);
+      }
       clearLink.addEventListener('click', (e) => {
         e.preventDefault();
         if (confirm('Clear conversation history?')) {
@@ -435,9 +490,13 @@ module DebugAgent
 
       function finalizeAgentContent() {
         if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
-        if (currentAgentContent && currentAgentContent._rawText) {
+        if (!currentAgentContent) return;
+        if (currentAgentContent._rawText) {
           currentAgentContent.innerHTML = renderMarkdown(currentAgentContent._rawText);
           autoScroll();
+        } else {
+          const typing = currentAgentContent.querySelector('.typing');
+          if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
         }
       }
 
@@ -491,8 +550,9 @@ module DebugAgent
         if (!text || isStreaming) return;
 
         isStreaming = true;
-        sendBtn.disabled = true;
-        sendBtn.textContent = '...';
+        const controller = new AbortController();
+        currentController = controller;
+        setSendState('generating');
         input.value = '';
         input.style.height = 'auto';
 
@@ -506,6 +566,7 @@ module DebugAgent
           const response = await fetch(BASE_PATH + '/api/chat', {
             method: 'POST',
             headers: agentHeaders(),
+            signal: controller.signal,
             body: JSON.stringify({message: text, sessionId: sessionId})
           });
           if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -563,14 +624,24 @@ module DebugAgent
               }
             }
           }
-          finalizeAgentContent();
+          if (controller.signal.aborted) {
+            finalizeAgentContent();
+            addSystemNotice('Stopped');
+          } else {
+            finalizeAgentContent();
+          }
         } catch (err) {
-          addError('Connection error: ' + err.message);
-          finalizeAgentContent();
+          if (err && err.name === 'AbortError') {
+            finalizeAgentContent();
+            addSystemNotice('Stopped');
+          } else {
+            addError('Connection error: ' + err.message);
+            finalizeAgentContent();
+          }
         } finally {
+          currentController = null;
           isStreaming = false;
-          sendBtn.disabled = false;
-          sendBtn.textContent = 'Send';
+          setSendState('idle');
           input.focus();
         }
       }
@@ -579,6 +650,9 @@ module DebugAgent
       </html>
     HTML
 
+    # Returns the single-file chat UI HTML.
+    # The base_path parameter is kept in the signature for callers and tests;
+    # the page reads its base path directly from the browser (window.location.pathname).
     def self.render(_base_path = '/agent')
       TEMPLATE
     end

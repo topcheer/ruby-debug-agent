@@ -4,61 +4,177 @@ require 'uri'
 require_relative 'chat_page'
 
 module DebugAgent
+  # Default interval (seconds) between SSE heartbeat comments (`: ping`) while
+  # generating (C1.5). Overridable via MiddlewareCore.sse_heartbeat_seconds in tests.
+  DEFAULT_SSE_HEARTBEAT_SECONDS = 15.0
+
+  # Rack-compatible streaming response body for SSE responses (Rack 2 / Rack 3).
+  # Implements #each (yielding SSE frames and periodic `: ping` comments) and
+  # #close (C1.4). Closing the body, breaking out of #each early, or hitting a
+  # write error (C1.5) sets the per-request cancel signal and wakes the stream.
+  class SseBody
+    include Enumerable
+
+    def initialize(callback, cancel_signal:, heartbeat_interval: DEFAULT_SSE_HEARTBEAT_SECONDS)
+      @callback = callback
+      @cancel_signal = cancel_signal
+      @heartbeat_interval = heartbeat_interval
+    end
+
+    def each
+      return enum_for(:each) unless block_given?
+
+      @callback.each_chunk(heartbeat_interval: @heartbeat_interval) do |chunk|
+        yield chunk
+      end
+    rescue Exception
+      cancel_and_close!
+      raise
+    ensure
+      cancel_and_close! unless @callback.finished?
+    end
+
+    def close
+      cancel_and_close!
+    end
+
+    private
+
+    def cancel_and_close!
+      @cancel_signal.cancel! if @cancel_signal && !@callback.finished?
+      @callback.close_stream!
+    end
+  end
+
   # SSE callback that collects events for both buffered and streaming modes.
-  # In streaming mode, events are yielded in real-time via an Enumerator.
+  # In streaming mode, events and periodic `: ping` heartbeats are yielded in
+  # real-time through SseBody (which also implements Rack's #close).
   class SseCallback < ChatCallback
-    def initialize
+    attr_reader :cancel_signal
+
+    def initialize(cancel_signal: nil, heartbeat_interval: DEFAULT_SSE_HEARTBEAT_SECONDS)
       @events = []
-      @queue = Queue.new
-      @done = false
+      @pending = []
+      @mutex = Mutex.new
+      @cv = ConditionVariable.new
+      @finished = false
+      @closed = false
+      @cancel_signal = cancel_signal
+      @heartbeat_interval = heartbeat_interval
     end
 
     def events
-      @events
+      @mutex.synchronize { @events.dup }
+    end
+
+    def finished?
+      @mutex.synchronize { @finished }
     end
 
     def on_content(chunk)
-      @events << ['content', JSON.generate(chunk)]
-      @queue << ['content', JSON.generate(chunk)]
+      push_event('content', JSON.generate(chunk))
     end
 
     def on_tool_start(tool_name, args)
-      @events << ['tool_start', tool_name]
-      @queue << ['tool_start', tool_name]
+      push_event('tool_start', tool_name)
     end
 
     def on_tool_result(tool_name, result)
-      @events << ['tool_result', "#{tool_name}: #{result}"]
-      @queue << ['tool_result', "#{tool_name}: #{result}"]
+      push_event('tool_result', "#{tool_name}: #{result}")
     end
 
     def on_complete
-      @events << ['done', '']
-      @queue << ['done', '']
-      @done = true
-      @queue.close
+      push_event('done', '', finish: true)
     end
 
     def on_error(message)
-      @events << ['error', message]
-      @queue << ['error', message]
-      @done = true
-      @queue.close
+      push_event('error', message, finish: true)
     end
 
     def on_context_compressed(original, compressed, removed_rounds)
       info = JSON.generate({ originalTokens: original, compressedTokens: compressed, removedRounds: removed_rounds })
-      @events << ['context_compressed', info]
-      @queue << ['context_compressed', info]
+      push_event('context_compressed', info)
     end
 
-    # Real-time streaming Enumerator: yields SSE-formatted lines as events arrive.
-    def streaming_enum
-      Enumerator.new do |yielder|
-        while (item = @queue.pop)
-          event_type, data = item
-          yielder << "event: #{event_type}\ndata: #{data}\n\n"
+    # Marks the producer side done so any blocked reader exits even when the
+    # engine returned early after cancellation without emitting `done`.
+    def finish_stream!
+      @mutex.synchronize do
+        return if @finished
+
+        @finished = true
+        @cv.broadcast
+      end
+    end
+
+    # Marks the consumer side closed (disconnect / Rack body#close) and wakes
+    # any reader waiting for events or heartbeats.
+    def close_stream!
+      @mutex.synchronize do
+        @closed = true
+        @cv.broadcast
+      end
+    end
+
+    # Yields SSE-formatted chunks until finished or closed, writing `: ping\n\n`
+    # every +heartbeat_interval+ seconds while idle (C1.5).
+    def each_chunk(heartbeat_interval: @heartbeat_interval)
+      interval = heartbeat_interval.to_f
+      use_heartbeat = interval.finite? && interval > 0.0
+      next_ping_at = use_heartbeat ? Process.clock_gettime(Process::CLOCK_MONOTONIC) + interval : nil
+
+      loop do
+        chunk = nil
+        @mutex.synchronize do
+          loop do
+            return if @closed
+
+            unless @pending.empty?
+              event_type, data = @pending.shift
+              chunk = "event: #{event_type}\ndata: #{data}\n\n"
+              next_ping_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + interval if use_heartbeat
+              break
+            end
+
+            return if @finished
+
+            if use_heartbeat
+              now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+              remaining = next_ping_at - now
+              if remaining <= 0.0
+                chunk = ": ping\n\n"
+                next_ping_at = now + interval
+                break
+              end
+              @cv.wait(@mutex, remaining)
+            else
+              @cv.wait(@mutex)
+            end
+          end
         end
+
+        yield chunk if chunk
+      end
+    end
+
+    # Real-time streaming Rack response body responding to #each and #close.
+    def streaming_body
+      SseBody.new(self, cancel_signal: @cancel_signal, heartbeat_interval: @heartbeat_interval)
+    end
+
+    alias streaming_enum streaming_body
+
+    private
+
+    def push_event(event_type, data, finish: false)
+      @mutex.synchronize do
+        return if @finished
+
+        item = [event_type, data]
+        @events << item
+        @pending << item unless @closed
+        @finished = true if finish
+        @cv.broadcast
       end
     end
   end
@@ -151,6 +267,12 @@ module DebugAgent
     CORS_METHODS = 'GET, POST, OPTIONS'
     CORS_ALLOW_HEADERS = 'Content-Type, Authorization, X-API-Key'
 
+    @sse_heartbeat_seconds = DEFAULT_SSE_HEARTBEAT_SECONDS
+
+    class << self
+      attr_accessor :sse_heartbeat_seconds
+    end
+
     BodyResult = Struct.new(:status, :error, :body, keyword_init: true) do
       def ok?
         status.nil?
@@ -213,19 +335,28 @@ module DebugAgent
         message = body['message'] || ''
         session_id = body['sessionId'] || "session-#{Time.now.to_i}"
 
-        cb = SseCallback.new
+        cancel_signal = ToolTimeout::CancelSignal.new
+        cb = SseCallback.new(
+          cancel_signal: cancel_signal,
+          heartbeat_interval: sse_heartbeat_seconds
+        )
 
-        # Run engine in a background thread for real-time streaming
+        # Run engine in a background thread for real-time streaming.
+        # The per-request cancel_signal rides on SseCallback so 3-arg engine
+        # stand-ins keep working while DebugEngine#chat checks it at every
+        # checkpoint (C1.4, C1.6, C1.7).
         Thread.new do
           begin
             engine.chat(message, session_id, cb)
           rescue => e
-            cb.on_error("Internal error: #{e.message}")
+            cb.on_error("Internal error: #{e.message}") unless cancel_signal.cancelled?
+          ensure
+            cb.finish_stream!
           end
         end
 
-        # Return a streaming response body (Rack 2+ / Rack 3 compatible)
-        streaming_body = cb.streaming_enum
+        # Return a closeable streaming response body (Rack 2+ / Rack 3 compatible)
+        streaming_body = cb.streaming_body
 
         return [200, {
           'content-type' => 'text/event-stream',

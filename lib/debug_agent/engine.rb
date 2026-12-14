@@ -30,6 +30,8 @@ module DebugAgent
   end
 
   class DebugEngine
+    CANCELLED_TOOL_RESULT = '{"error":"cancelled by user"}'.freeze
+
     attr_reader :tools
 
     def initialize(config = nil)
@@ -62,13 +64,18 @@ module DebugAgent
       @prompt_builder.build
     end
 
-    def chat(message, session_id = 'default', callback = nil)
+    # Runs one user turn. An optional +cancel_signal+ (or a callback exposing
+    # #cancel_signal, as SseCallback does for HTTP requests) lets the engine
+    # stop at checkpoints without interrupting an in-flight model or tool call
+    # (C1.4, C1.6, C1.7). Library callers passing no signal see no change.
+    def chat(message, session_id = 'default', callback = nil, cancel_signal: nil)
       callback ||= ChatCallback.new
+      signal = cancel_signal || (callback.respond_to?(:cancel_signal) ? callback.cancel_signal : nil)
 
       session = get_or_create_session(session_id)
       session.add_message({ 'role' => 'user', 'content' => message })
 
-      run_tool_loop(session, callback)
+      run_tool_loop(session, callback, signal)
     end
 
     def clear_session(session_id = 'default')
@@ -132,12 +139,15 @@ module DebugAgent
       end
     end
 
-    def run_tool_loop(session, cb)
+    def run_tool_loop(session, cb, cancel_signal = nil)
       max_rounds = @config.llm.max_tool_rounds
       prompt = system_prompt
       tool_schemas = @tools.all_schemas
 
       max_rounds.times do |round_num|
+        # Checkpoint 1 (C1.6): before each model call (and before compression).
+        return if cancelled?(cancel_signal)
+
         # Context compression
         if round_num > 0 && @context_compressor.needs_compression?(session.current_context_tokens)
           result = @context_compressor.compress(session)
@@ -145,6 +155,7 @@ module DebugAgent
             cb.on_content("\n\n> [Context auto-compressed: #{result.original_tokens} -> ~#{result.compressed_tokens} tokens (#{result.strategy})]\n\n")
             cb.on_context_compressed(result.original_tokens, result.compressed_tokens, result.removed_rounds)
           end
+          return if cancelled?(cancel_signal)
         end
 
         messages = [{ 'role' => 'system', 'content' => prompt }] + session.messages
@@ -159,6 +170,8 @@ module DebugAgent
         if handler.tool_calls.empty?
           # After tool calls, if LLM returns empty content, prompt it to summarize
           if handler.content.strip.empty? && round_num > 0
+            return if cancelled?(cancel_signal)
+
             session.add_message({ 'role' => 'assistant', 'content' => '' })
             session.add_message({
               'role' => 'user',
@@ -169,8 +182,12 @@ module DebugAgent
             next
           end
 
-          # Final answer
-          session.add_message({ 'role' => 'assistant', 'content' => handler.content })
+          # Final answer: keep produced text even if the client left mid-stream (C1.7).
+          unless cancelled?(cancel_signal) && handler.content.empty?
+            session.add_message({ 'role' => 'assistant', 'content' => handler.content })
+          end
+          return if cancelled?(cancel_signal)
+
           cb.on_complete
           return
         end
@@ -183,8 +200,12 @@ module DebugAgent
           'tool_calls' => handler.tool_calls
         })
 
-        execute_tool_calls(handler.tool_calls, session, cb)
+        execute_tool_calls(handler.tool_calls, session, cb, cancel_signal)
+        return if cancelled?(cancel_signal)
       end
+
+      # Checkpoint 3 (C1.6): before the forced final summary.
+      return if cancelled?(cancel_signal)
 
       # Max rounds — force final summary
       final_messages = [{ 'role' => 'system', 'content' => prompt }] + session.messages
@@ -198,27 +219,55 @@ module DebugAgent
 
       handler = EngineStreamHandler.new(cb)
       @llm.chat_stream_raw(final_messages, [], 'none', handler)
+      return if handler.had_error || cancelled?(cancel_signal)
+
       cb.on_complete
     end
 
-    def execute_tool_calls(tool_calls, session, cb)
+    def cancelled?(cancel_signal)
+      !cancel_signal.nil? && cancel_signal.cancelled?
+    end
+
+    def append_cancelled_tool_result(tc, session)
+      session.add_message({
+        'role' => 'tool',
+        'tool_call_id' => tc['id'],
+        'content' => CANCELLED_TOOL_RESULT
+      })
+    end
+
+    def execute_tool_calls(tool_calls, session, cb, cancel_signal = nil)
       partition_tool_batches(tool_calls).each do |mode, batch|
-        if mode == :concurrent && batch.size > 1
-          execute_concurrent_batch(batch, session, cb)
-        else
-          batch.each do |tc|
-            tool_name = tc['function']['name']
-            raw_args = tc['function']['arguments']
-            cb.on_tool_start(tool_name, raw_args)
-            result_str = run_single_tool_call(tool_name, raw_args)
-            cb.on_tool_result(tool_name, result_str)
-            session.add_message({
-              'role' => 'tool',
-              'tool_call_id' => tc['id'],
-              'content' => result_str
-            })
-          end
+        if cancelled?(cancel_signal)
+          batch.each { |tc| append_cancelled_tool_result(tc, session) }
+          next
         end
+
+        if mode == :concurrent && batch.size > 1
+          execute_concurrent_batch(batch, session, cb, cancel_signal)
+        else
+          execute_serial_batch(batch, session, cb, cancel_signal)
+        end
+      end
+    end
+
+    def execute_serial_batch(batch, session, cb, cancel_signal)
+      batch.each do |tc|
+        if cancelled?(cancel_signal)
+          append_cancelled_tool_result(tc, session)
+          next
+        end
+
+        tool_name = tc['function']['name']
+        raw_args = tc['function']['arguments']
+        cb.on_tool_start(tool_name, raw_args)
+        result_str = run_single_tool_call(tool_name, raw_args)
+        cb.on_tool_result(tool_name, result_str)
+        session.add_message({
+          'role' => 'tool',
+          'tool_call_id' => tc['id'],
+          'content' => result_str
+        })
       end
     end
 
@@ -238,20 +287,19 @@ module DebugAgent
       batches
     end
 
-    def execute_concurrent_batch(batch, session, cb)
-      batch.each do |tc|
-        cb.on_tool_start(tc['function']['name'], tc['function']['arguments'])
-      end
-
+    def execute_concurrent_batch(batch, session, cb, cancel_signal = nil)
       results = Array.new(batch.size)
       work = Queue.new
       batch.each_with_index { |tc, idx| work << [idx, tc] }
 
+      cb_mutex = Mutex.new
       worker_count = [batch.size, ToolTimeout::MAX_CONCURRENT_TOOL_CALLS].min
       workers = Array.new(worker_count) do
         Thread.new do
           Thread.current.report_on_exception = false
           loop do
+            break if cancelled?(cancel_signal)
+
             item = begin
               work.pop(true)
             rescue ThreadError
@@ -260,7 +308,15 @@ module DebugAgent
             break unless item
 
             idx, tc = item
-            results[idx] = run_single_tool_call(tc['function']['name'], tc['function']['arguments'])
+            tool_name = tc['function']['name']
+            raw_args = tc['function']['arguments']
+            cb_mutex.synchronize { cb.on_tool_start(tool_name, raw_args) }
+            result_str = run_single_tool_call(tool_name, raw_args)
+            results[idx] = result_str
+            cb_mutex.synchronize { cb.on_tool_result(tool_name, result_str) }
+
+            # Checkpoint 2 (C1.6): after each tool call ends, stop taking new work.
+            break if cancelled?(cancel_signal)
           end
         end
       end
@@ -268,12 +324,15 @@ module DebugAgent
 
       batch.each_with_index do |tc, idx|
         result_str = results[idx]
-        cb.on_tool_result(tc['function']['name'], result_str)
-        session.add_message({
-          'role' => 'tool',
-          'tool_call_id' => tc['id'],
-          'content' => result_str
-        })
+        if result_str.nil?
+          append_cancelled_tool_result(tc, session)
+        else
+          session.add_message({
+            'role' => 'tool',
+            'tool_call_id' => tc['id'],
+            'content' => result_str
+          })
+        end
       end
     end
 
