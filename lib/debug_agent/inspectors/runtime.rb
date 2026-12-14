@@ -60,13 +60,28 @@ module DebugAgent
     }
   end
 
-  register_tool('get_thread_summary', 'Get thread count and list') do
+  MAX_SUMMARIZED_THREADS = 100
+
+  register_tool('get_thread_summary', 'Get thread count and list (up to 100 threads, with state counts)') do
     threads = Thread.list
+    listed = threads.first(MAX_SUMMARIZED_THREADS)
+
     {
       total_threads: threads.size,
-      threads: threads.map do |t|
-        { name: t.to_s, alive: t.alive?, status: t.status }
-      end
+      threads: listed.map do |t|
+        {
+          name: (t.name || t.to_s),
+          id: (t.respond_to?(:native_thread_id) ? t.native_thread_id : t.object_id),
+          state: t.status,
+          daemon: nil, # Ruby has no daemon threads
+          alive: t.alive?,
+          status: t.status
+        }
+      end,
+      threads_truncated: threads.size - listed.size,
+      thread_states: threads.map(&:status).tally,
+      daemon_threads: nil,
+      peak_threads: nil
     }
   end
 

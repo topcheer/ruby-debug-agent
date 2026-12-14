@@ -502,3 +502,33 @@ RSpec.describe 'M8 contract keys: get_routes' do
     expect(schema['required']).to eq([])
   end
 end
+
+RSpec.describe 'M8 contract keys: get_thread_summary' do
+  include M8ContractHelpers
+
+  it 'answers every common key and sums the state counts to the total' do
+    res = execute_json('get_thread_summary')
+
+    expect(res).to include('threads_truncated' => 0, 'daemon_threads' => nil, 'peak_threads' => nil)
+    expect(res['total_threads']).to eq(res['threads'].size)
+    expect(res['thread_states'].values.sum).to eq(res['total_threads'])
+    expect(res['threads']).to all(include('name', 'id', 'state', 'daemon', 'alive', 'status'))
+    expect(res['threads'].first).to include('daemon' => nil)
+    expect(res['threads'].first['id']).to be_a(Integer)
+  end
+
+  it 'lists at most 100 threads and counts the rest as truncated' do
+    spawned = Array.new(105) { Thread.new { sleep 30 } }
+    begin
+      res = execute_json('get_thread_summary')
+      expect(res['threads'].size).to eq(100)
+      expect(res['threads_truncated']).to eq(res['total_threads'] - 100)
+      expect(res['threads_truncated']).to be > 0
+      expect(res['thread_states'].values.sum).to eq(res['total_threads'])
+      expect(res['threads']).to be_all { |t| t['status'] == t['state'] }
+    ensure
+      spawned.each(&:kill)
+      spawned.each(&:join)
+    end
+  end
+end
