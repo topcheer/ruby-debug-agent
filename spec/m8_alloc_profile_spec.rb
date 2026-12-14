@@ -134,8 +134,13 @@ RSpec.describe 'M8 step 3: get_alloc_profile keys on get_object_allocations' do
     batch = nil
     GC.start
 
-    stale = Array.new(2_000) { Object.new }.count { |o| !ObjectSpace.allocation_sourcefile(o).nil? }
+    # Consume every free slot (the freed batch's among them), so the stale
+    # records on reused slots are certain to show up; the number of free slots
+    # varies with the heap state, which made a fixed count flaky.
+    fresh = Array.new(GC.stat[:heap_free_slots] + 10_000) { Object.new }
+    stale = fresh.count { |o| !ObjectSpace.allocation_sourcefile(o).nil? }
     expect(stale).to be > 0
+    fresh = nil
     expect(DebugAgent.allocation_tracing_on?[1]).to be(false)
     res = execute(window_seconds: 1, trace_sites: true)
     expect(res).to include('tracer_source' => 'tool')
