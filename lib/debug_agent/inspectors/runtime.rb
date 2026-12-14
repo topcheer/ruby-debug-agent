@@ -129,13 +129,24 @@ module DebugAgent
   end
 
   # Allocation sites of the objects that carry one (only objects allocated while
-  # tracing was on do), aggregated by file, line and class.
+  # tracing was on do), aggregated by file, line, class and method. The VM's
+  # own allocations (<internal:gc> and the like) and everything under the
+  # agent's lib/ are left out: a result must not list allocations the agent
+  # itself made. Returns [sites, number of distinct sites left out].
   def self.allocation_sites(limit)
+    agent_lib = File.expand_path('../..', __dir__)
     sites = Hash.new(0)
+    excluded = {}
     ObjectSpace.each_object do |obj|
       begin
         file = ObjectSpace.allocation_sourcefile(obj)
         next if file.nil?
+
+        if file.start_with?('<internal:') || file.start_with?(agent_lib)
+          line = ObjectSpace.allocation_sourceline(obj)
+          excluded[[file, line]] = true
+          next
+        end
 
         line = ObjectSpace.allocation_sourceline(obj)
         # allocation_class_path names the class whose method allocated, not the
@@ -147,9 +158,10 @@ module DebugAgent
         nil
       end
     end
-    sites.sort_by { |_, count| -count }.first(limit).map do |(file, line, klass, method), count|
+    top = sites.sort_by { |_, count| -count }.first(limit).map do |(file, line, klass, method), count|
       { file: file, line: line, class: klass, method: method&.to_s, count: count }
     end
+    [top, excluded.size]
   end
 
   register_tool('get_object_allocations',
@@ -177,20 +189,21 @@ module DebugAgent
 
     ToolTimeout.cooperative_sleep(window)
 
-    after_allocated = GC.stat[:total_allocated_objects]
-
-    # Off right after the window: the walks below allocate too (class names,
-    # hash entries) and must not be counted as allocation sites.
+    # Off right after the window and BEFORE the runtime counters and the heap
+    # walks below: nothing the tool itself allocates may be traced, otherwise the
+    # tool's own GC.stat hash would be the only "hot site" on a quiet process.
     sites = nil
+    excluded_sites = nil
     if tracing_started
       begin
         ObjectSpace.trace_object_allocations_stop
       rescue StandardError
         nil
       end
-      sites = allocation_sites(limit)
+      sites, excluded_sites = allocation_sites(limit)
     end
 
+    after_allocated = GC.stat[:total_allocated_objects]
     after_classes = live_objects_by_class
     after_live = live_object_count
 
@@ -205,6 +218,7 @@ module DebugAgent
       live_objects: after_live,
       top_classes: top_classes,
       top_sites: sites,
+      agent_sites_excluded: excluded_sites,
       window_seconds: window,
       tracing_enabled: tracing_started,
       message: nil,

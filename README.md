@@ -172,7 +172,7 @@ http://localhost:4567/agent     # Sinatra default port (Rails: 3000, rackup: 929
 | Tool | Description |
 |------|-------------|
 | `get_memory_summary` | Get process memory usage: RSS, object counts |
-| `get_object_allocations` | Object allocation over a window (`window_seconds` 1-30, default 5): objects allocated during it, live count per class and its change, and with `trace_sites` the allocation sites (tracing slows allocation down for the window only) |
+| `get_object_allocations` | Object allocation over a window (`window_seconds` 1-30, default 5): objects allocated during it, live count per class and its change, and with `trace_sites` the allocation sites (the agent's own and the VM's internal allocations are left out; tracing slows allocation down for the window only) |
 | `get_runtime_info` | Get Ruby runtime info: version, platform, PID |
 | `get_thread_summary` | Get thread count and list |
 | `trigger_gc` | Trigger GC and show before/after comparison *(mutating: hidden unless `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)* |

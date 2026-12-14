@@ -72,8 +72,16 @@ RSpec.describe 'M8 rework: get_object_allocations' do
     expect(res).to include('total_objects', 'by_type', 'engine', 'ruby_version', 'tracing_overhead_note', 'slot_estimate_bytes')
   end
 
-  it 'traces allocation sites when asked and says tracing was on' do
+  it 'traces allocation sites when asked, lists the test allocations and never the agent\'s own' do
+    # Timing, spelled out: the allocator thread starts allocating BEFORE the call
+    # and keeps going until the call returns (stop flag). Inside the call the tool
+    # takes its first readings, opens tracing, waits the 1 s window, closes
+    # tracing, then walks the heap for sites. So the window is always filled with
+    # the test's objects whatever the machine load, and besides the test's own
+    # allocations only the VM's and the agent's can have been traced, which must
+    # not be listed.
     probe_line = method(:make_probe).source_location[1] + 1
+    agent_lib = File.expand_path('../lib', __FILE__)
     stop = { value: false }
     keeper = []
     allocator = allocate_until(stop, keeper)
@@ -87,19 +95,26 @@ RSpec.describe 'M8 rework: get_object_allocations' do
     expect(res['top_sites']).to be_an(Array)
     expect(res['top_sites']).not_to be_empty
     expect(res['top_sites'].first).to include('file', 'line', 'class', 'method', 'count')
-    # The ranking is not relied on (the VM's own <internal:gc> allocations can
-    # lead under load): the site of make_probe's allocation line, a class only
-    # this test allocates, must be there with a positive count. MRI reports the
-    # allocating method (Class#new), not the method that called it.
+    # Hard requirement: no site the agent itself made (the VM's <internal:gc>
+    # objects, or anything under the agent's lib/) may appear in the result.
+    expect(res['top_sites']).to be_none { |s| s['file'].start_with?('<internal:') }
+    expect(res['top_sites']).to be_none { |s| s['file'].start_with?(agent_lib) }
+    expect(res).to include('agent_sites_excluded')
+    # The ranking is not relied on: the site of make_probe's allocation line, a
+    # class only this test allocates, must be there with a positive count. MRI
+    # reports the allocating method (Class#new), not the method that called it.
     site = res['top_sites'].find do |s|
       s['file'].end_with?('_spec.rb') && s['line'] == probe_line && s['class'] == 'M8TracedProbe'
     end
     expect(site).not_to be_nil, "no site at line #{probe_line} among #{res['top_sites'].first(5).inspect}"
     expect(site['count']).to be > 0
-    expect(site["method"]).to be_a(String)
-    expect(site["method"]).not_to be_empty
+    expect(site['method']).to be_a(String)
+    expect(site['method']).not_to be_empty
+    # The strings the test allocated are listed too, under their own line.
+    expect(res['top_sites']).to include(a_hash_including('class' => 'String', 'file' => a_string_matching(/_spec\.rb\z/)))
     expect(res['tracing_overhead_note']).to include('window')
   end
+
 
   it 'clamps its parameters and declares them' do
     # 0 follows the repository's clamp convention: the default window.
