@@ -124,13 +124,19 @@ module DebugAgent
     def parse_stackprof(raw)
       return nil unless raw && raw[:frames]
 
+      total = raw[:samples].to_i
+      # A profile that collected no samples has no percentages to report. Dividing
+      # by it would put NaN / Infinity into the result and break JSON.
+      return { backend: 'stackprof', total_samples: 0, functions: [] } unless total.positive?
+
+      span = ((raw[:gc_profile_time] || raw[:walltime] || 0) * 1000)
       funcs = raw[:frames].map do |_frame_key, frame|
         {
           method: frame[:name] || 'unknown',
           file: frame[:file],
           line: frame[:line],
-          self_ms: ((frame[:samples].to_f / raw[:samples].to_f) * (raw[:gc_profile_time] || raw[:walltime] || 0) * 1000).round(2),
-          total_ms: ((frame[:total_samples].to_f / raw[:samples].to_f) * (raw[:gc_profile_time] || raw[:walltime] || 0) * 1000).round(2),
+          self_ms: (frame[:samples].to_f / total * span).round(2),
+          total_ms: (frame[:total_samples].to_f / total * span).round(2),
           calls: frame[:samples].to_i
         }
       end.sort_by { |f| -f[:self_ms] }
