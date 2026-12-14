@@ -28,12 +28,23 @@ RSpec.describe 'M8 contract keys: get_gc_stats' do
   end
 
   it 'grows heap_size_bytes with the heap and reports GC time when the runtime has it' do
-    before = res
-    keep = Array.new(150_000) { |i| "gc-stats-#{i}" }
-    after = res
+    # Deterministic: with GC disabled between the two readings the heap cannot
+    # shrink (a collection between the readings used to make this flaky), and
+    # total_allocated_objects only ever grows. GC is enabled again in ensure.
+    keep = nil
+    GC.disable
+    begin
+      before = res
+      keep = Array.new(150_000) { |i| "gc-stats-#{i}" }
+      after = res
+    ensure
+      GC.enable
+    end
 
+    expect(keep.size).to eq(150_000)
     expect(after['heap_size_bytes']).to be >= before['heap_size_bytes']
     expect(after['collection_count']).to be >= before['collection_count']
+    expect(after['total_allocated_objects']).to be > before['total_allocated_objects']
     expect(after['pause_total_ms']).to be >= before['pause_total_ms'] if after['pause_total_ms']
   end
 end
