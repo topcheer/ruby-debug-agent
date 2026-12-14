@@ -511,6 +511,7 @@ end
   - `get_redis_latency`: `samples` clamped to `1..50`; Redis/Sidekiq/ActiveRecord/migration I/O capped at 10s (ping 5s).
   - `get_sidekiq_retries`: `sample_size` clamped to `1..100`.
   - `get_health_status` / `get_health_detail`: each host health-check callback capped at 5s.
+  - `get_object_count_by_class`: `top_n` clamped to `1..200`.
   - `get_object_allocations`: `window_seconds` clamped to `1..30`, `top_n` to `1..200`.
   - `trigger_gc` / `force_gc`: mutating-tool gate plus 10s per-tool cooldown.
   - Subprocess helpers (`ps`, `df`, `netstat`): hard timeout (5s / 2s) with process termination and reaping.
