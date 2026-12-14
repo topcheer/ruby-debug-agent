@@ -51,10 +51,11 @@ RSpec.describe 'M8 step 3: get_gvl_stats sampled GVL wait' do
        total_backtrace_depth avg_backtrace_depth].each { |k| expect(res).to have_key(k) }
     # the sampler leaves nothing behind: it runs on the tool's own worker thread
     # (the registry's reusable pool keeps that worker, so its count is not a
-    # signal), the slot is free and no thread carries the sampler's name
+    # signal), the slot is free and no GVL sampler thread exists (the flight
+    # recorder's own "debug-agent-metric-sampler" thread is not this tool's)
     expect(DebugAgent.gvl_sampler_running?).to be(false)
     expect(DebugAgent::SamplerSlot.holder).to be_nil
-    expect(Thread.list.map { |t| t.name.to_s }).not_to include(a_string_matching(/gvl|sampler/i))
+    expect(Thread.list.map { |t| t.name.to_s }).not_to include(a_string_matching(/gvl/i))
   end
 
   it 'reports a high ratio with threads fighting for the GVL and about zero with sleeping threads' do
