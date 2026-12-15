@@ -149,10 +149,13 @@ module DebugAgent
           # put in front of the next chunk. Whatever is left when the stream ends is
           # handled as the final line. Chunks are kept in binary (as Net::HTTP
           # delivers them) so a multi-byte character cut in two is reassembled
-          # before anything looks at its encoding.
+          # before anything looks at its encoding. A zero-length chunk (seen
+          # behind a proxy) carries no line: an empty buffer has nothing to
+          # split, and "".split("\n", -1) is [] whose pop would make it nil.
           buffer = +''.b
           response.read_body do |chunk|
             buffer << chunk.b
+            next if buffer.empty?
             lines = buffer.split("\n", -1)
             buffer = lines.pop
             lines.each { |line| handle_line.call(line) }

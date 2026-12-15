@@ -51,10 +51,11 @@ end
 
 module M8StreamParserHelpers
   class Recorder < DebugAgent::StreamHandler
-    attr_reader :content, :tool_calls, :finish_reason, :usage, :error
+    attr_reader :content, :tool_calls, :finish_reason, :usage, :error, :completed
 
     def initialize
       @content = +''
+      @completed = false
     end
 
     def on_content(chunk)
@@ -62,6 +63,7 @@ module M8StreamParserHelpers
     end
 
     def on_complete(tool_calls, finish_reason, usage)
+      @completed = true
       @tool_calls = tool_calls
       @finish_reason = finish_reason
       @usage = usage
@@ -175,6 +177,26 @@ RSpec.describe 'M8 P: LLMClient stream parser buffers lines across chunks' do
     handler = stream_chunks([last])
     expect(handler.content).to eq('tail')
     expect(handler.finish_reason).to eq('stop')
+  end
+
+  it 'P1: a zero-length chunk between the data lines does not end the stream with an error' do
+    # Found after f7bf8d9: once a chunk ended in a newline the buffer was "", and
+    # "".split("\n", -1) is [] so lines.pop made the buffer nil; the next chunk
+    # then raised `undefined method '<<' for nil` and the turn ended with an LLM
+    # API error. The HTTP layer hands over such zero-length chunks behind a proxy.
+    chunks = [
+      '',                                                              # zero-length chunk
+      data_event('content' => 'Hello').delete_suffix("\n"),          # a complete data: line
+      "\n",                                                           # the blank line after it
+      '',                                                              # another zero-length chunk
+      data_event({ 'content' => ' world' }, 'stop').delete_suffix("\n"),
+      "data: [DONE]\n\n"
+    ]
+    handler = stream_chunks(chunks)
+    expect(handler.error).to be_nil
+    expect(handler.content).to eq('Hello world')
+    expect(handler.finish_reason).to eq('stop')
+    expect(handler.completed).to be true
   end
 
   it 'P2: content deltas keep their order when every byte arrives in its own chunk' do
