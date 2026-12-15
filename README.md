@@ -6,7 +6,7 @@
 ![Ruby](https://img.shields.io/badge/Ruby-2.7%2B-CC342D)
 ![Gem](https://img.shields.io/badge/gem-debug--agent-red)
 
-An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, resource limits, and more — **104 diagnostic tools across 39 inspectors**.
+An AI-powered runtime debugging agent that embeds directly into your Ruby application. Add one gem, configure an LLM key, and chat with your live app at `/agent` to inspect GC, ObjectSpace, threads, routes, Redis, Rails models/routes, Sidekiq queues, Puma stats, fibers/signals, process info, HTTP requests, resource limits, and more — **105 diagnostic tools across 40 inspectors**.
 
 ## Version Support
 
