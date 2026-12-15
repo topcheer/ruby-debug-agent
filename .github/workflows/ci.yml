@@ -42,13 +42,22 @@ jobs:
         run: |
           for f in $(find lib -name '*.rb'); do ruby -c "$f"; done
 
+      # Floor = what the registry offers today, measured with this very
+      # expression: DebugAgent.registry.names.length is 101 with mutating tools
+      # off (the default; 105 are registered, the 4 mutating ones are hidden).
+      # Exact on purpose, with no margin: five inspectors register a single tool
+      # each (active_record_stats, concurrent, faraday, puma, yjit), so a floor
+      # one lower would let any of them stop registering unnoticed. When a tool
+      # is removed on purpose, lower this floor in the same commit as the README
+      # count. spec/mutating_tools_spec.rb and spec/registry_smoke_spec.rb pin
+      # the same count with the same floor.
       - name: Verify tool registry
         run: |
           ruby -Ilib -e "
             require 'debug_agent'
             count = DebugAgent.registry.names.length
-            raise \"Expected 20+ tools, got #{count}\" if count < 20
-            puts \"OK: #{count} tools registered\"
+            raise \"Expected 101+ offered tools (105 registered, 4 mutating hidden by default), got #{count}\" if count < 101
+            puts \"OK: #{count} tools offered\"
           "
 
       - name: Build gem

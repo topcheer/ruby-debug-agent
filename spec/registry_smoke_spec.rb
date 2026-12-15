@@ -13,9 +13,11 @@
 require 'spec_helper'
 
 RSpec.describe 'registry smoke test (every offered tool with {} arguments)' do
-  # Pinned so new tools are covered automatically (98 offered at the time of
-  # writing: 102 registered, 4 mutating).
-  MIN_OFFERED_TOOLS = 96
+  # Pinned so new tools are covered automatically and a tool that stops
+  # registering is caught: 101 offered when this floor was set (M9, 2026-12-15:
+  # 105 registered, 4 mutating hidden). Same count and floor as CI's "Verify
+  # tool registry" step; exact on purpose, five inspectors register one tool each.
+  MIN_OFFERED_TOOLS = 101
 
   # Exception-style text that must never reach the LLM (case-insensitive).
   FORBIDDEN_ERROR_SUBSTRINGS = [

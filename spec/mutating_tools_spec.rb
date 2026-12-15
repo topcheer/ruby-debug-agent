@@ -44,7 +44,9 @@ RSpec.describe 'mutating tools (built-in registry)' do
       expect(registry.names).not_to include(*mutating_tools)
       expect(schema_names).not_to include(*mutating_tools)
       expect(registry.names).to include(*read_only_tools)
-      expect(registry.names.length).to be >= 20
+      # Same count and floor as CI's "Verify tool registry" step: 101 read-only
+      # tools are offered by default (105 registered, 4 mutating hidden).
+      expect(registry.names.length).to be >= 101
       expect(DebugAgent::SystemPromptBuilder.new.build).not_to include(*mutating_tools)
     end
 

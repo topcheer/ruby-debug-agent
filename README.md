@@ -1,8 +1,8 @@
 # Ruby Debug Agent
 
 [![Gem Version](https://img.shields.io/badge/gem-debug--agent-red)](https://github.com/topcheer/ruby-debug-agent)
-![Tools](https://img.shields.io/badge/tools-104-blue)
-![Inspectors](https://img.shields.io/badge/inspectors-39-green)
+![Tools](https://img.shields.io/badge/tools-105-blue)
+![Inspectors](https://img.shields.io/badge/inspectors-40-green)
 ![Ruby](https://img.shields.io/badge/Ruby-2.7%2B-CC342D)
 ![Gem](https://img.shields.io/badge/gem-debug--agent-red)
 
@@ -132,7 +132,7 @@ http://localhost:4567/agent     # Sinatra default port (Rails: 3000, rackup: 929
 - **105 diagnostic tools** across **40 inspectors** (101 read-only by default; mutating tools need `DEBUG_AGENT_ALLOW_MUTATING_TOOLS=true`)
 - Zero external dependencies (no Datadog, no Grafana, no APM)
 
-## Inspectors & Tools (104)
+## Inspectors & Tools (105)
 
 ### GC Inspector
 | Tool | Description |
